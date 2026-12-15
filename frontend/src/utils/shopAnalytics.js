@@ -42,8 +42,19 @@ export function getReferenceAnchorMs(events) {
   return times.length > 0 ? Math.max(Date.now(), Math.max(...times)) : Date.now();
 }
 
-export function filterByPeriod(items, periodKey, anchorMs) {
+export function filterByPeriod(items, periodKey, anchorMs, customRange = null) {
   if (!periodKey || periodKey === 'all') return items;
+
+  if (periodKey === 'custom' && customRange) {
+    const startStr = customRange.start || '';
+    const endStr = customRange.end || '';
+    const startMs = startStr ? new Date(`${startStr}T00:00:00+05:30`).getTime() : 0;
+    const endMs = endStr ? new Date(`${endStr}T23:59:59.999+05:30`).getTime() : Infinity;
+    return items.filter((ev) => {
+      const t = new Date(ev.observed_at).getTime();
+      return !Number.isNaN(t) && t >= startMs && t <= endMs;
+    });
+  }
 
   const anchorIst = toIstDate(anchorMs);
   if (!anchorIst) return items;
@@ -365,4 +376,248 @@ export function buildAffectedAreasData(pestEvents, areaPeriod, anchorMs, hasLoad
     const fill = tierColors[Math.min(rankIdx, tierColors.length - 1)];
     return { ...item, fill };
   });
+}
+
+function formatHourShort(h) {
+  if (h === 0) return '12 AM';
+  if (h < 12) return `${h} AM`;
+  if (h === 12) return '12 PM';
+  return `${h - 12} PM`;
+}
+
+export function formatHourWindow(h) {
+  return `${formatHourShort(h)} – ${formatHourShort((h + 1) % 24)}`;
+}
+
+export function getIstHour(iso) {
+  const dIst = toIstDate(iso);
+  return dIst ? dIst.getUTCHours() : null;
+}
+
+const PEST_PLURAL = {
+  RAT: 'Rats',
+  COCKROACH: 'Cockroaches',
+  LIZARD: 'Lizards',
+  SNAKE: 'Snakes',
+  CAT: 'Cats',
+  OTHER: 'Other pests',
+};
+
+/**
+ * Builds sorted species distribution and a dynamic plain-English insight for the Sighting History doughnut chart.
+ */
+export function buildPestDistributionData(confirmedEvents) {
+  const counts = {};
+  Object.keys(PEST_META).forEach((k) => {
+    counts[k] = 0;
+  });
+
+  confirmedEvents.forEach((ev) => {
+    const key = ev.pest_type && PEST_META[ev.pest_type] ? ev.pest_type : 'OTHER';
+    counts[key] += 1;
+  });
+
+  const total = confirmedEvents.length;
+  const items = Object.entries(PEST_META)
+    .map(([key, meta]) => {
+      const count = counts[key] || 0;
+      const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+      return {
+        key,
+        label: meta.label,
+        pluralLabel: PEST_PLURAL[key] || meta.label,
+        emoji: meta.emoji,
+        color: meta.color,
+        bg: meta.bg,
+        count,
+        pct,
+        isTop: false,
+      };
+    })
+    .filter((item) => item.count > 0)
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+
+  if (items.length > 0) {
+    const maxCount = items[0].count;
+    items.forEach((it) => {
+      if (it.count === maxCount) it.isTop = true;
+    });
+  }
+
+  let insight = 'No confirmed pest sightings match the current filters.';
+  if (total > 0 && items.length > 0) {
+    const topItems = items.filter((i) => i.isTop);
+    if (topItems.length === 1) {
+      const top = topItems[0];
+      insight = `${top.pluralLabel} accounted for ${top.pct}% of sightings.`;
+    } else {
+      const names = topItems.map((t) => t.pluralLabel).join(' & ');
+      insight = `${names} tied with the highest share (${topItems[0].pct}% each).`;
+    }
+  }
+
+  return { total, items, insight };
+}
+
+/**
+ * Aggregates confirmed pest sightings across all 24 IST hours (0..23),
+ * highlighting peak hour(s) and marking hours without monitoring coverage as null.
+ */
+export function buildHourlyActivitySeries(confirmedEvents, allShopEvents, periodKey, customRange, anchorMs) {
+  const allTimes = allShopEvents
+    .map((e) => new Date(e.observed_at).getTime())
+    .filter((t) => !Number.isNaN(t));
+  const earliestMonitorMs = allTimes.length > 0 ? Math.min(...allTimes) : anchorMs;
+
+  const anchorIst = toIstDate(anchorMs) || new Date();
+  const y = anchorIst.getUTCFullYear();
+  const m = anchorIst.getUTCMonth();
+  const d = anchorIst.getUTCDate();
+  const todayMidnightMs = Date.UTC(y, m, d) - IST_OFFSET_MS;
+
+  // Determine active window [winStartMs, winEndMs] for monitoring checks
+  let winStartMs = earliestMonitorMs;
+  let winEndMs = anchorMs;
+  if (periodKey === 'today') {
+    winStartMs = todayMidnightMs;
+    winEndMs = anchorMs;
+  } else if (periodKey === 'yesterday') {
+    winStartMs = todayMidnightMs - 24 * 3600 * 1000;
+    winEndMs = todayMidnightMs;
+  } else if (periodKey === '7' || periodKey === '7d') {
+    winStartMs = todayMidnightMs - 6 * 24 * 3600 * 1000;
+  } else if (periodKey === '30' || periodKey === '30d') {
+    winStartMs = todayMidnightMs - 29 * 24 * 3600 * 1000;
+  } else if (periodKey === '90') {
+    winStartMs = todayMidnightMs - 89 * 24 * 3600 * 1000;
+  } else if (periodKey === 'custom' && customRange) {
+    winStartMs = customRange.start
+      ? new Date(`${customRange.start}T00:00:00+05:30`).getTime()
+      : earliestMonitorMs;
+    winEndMs = customRange.end
+      ? new Date(`${customRange.end}T23:59:59.999+05:30`).getTime()
+      : anchorMs;
+  }
+
+  const buckets = Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    label: formatHourShort(hour),
+    windowLabel: formatHourWindow(hour),
+    items: [],
+  }));
+
+  confirmedEvents.forEach((ev) => {
+    const h = getIstHour(ev.observed_at);
+    if (h !== null && buckets[h]) {
+      buckets[h].items.push(ev);
+    }
+  });
+
+  // Determine per-hour monitoring coverage
+  const isHourMonitored = (hour) => {
+    if (allTimes.length === 0) return false;
+    if (winEndMs < earliestMonitorMs || winStartMs > anchorMs) return false;
+    if (periodKey === 'today' || periodKey === 'yesterday') {
+      const hStart = winStartMs + hour * 3600 * 1000;
+      const hEnd = hStart + 3600 * 1000;
+      return hEnd >= earliestMonitorMs && hStart <= anchorMs;
+    }
+    return true;
+  };
+
+  let maxCount = 0;
+  buckets.forEach((b) => {
+    if (isHourMonitored(b.hour) && b.items.length > maxCount) {
+      maxCount = b.items.length;
+    }
+  });
+
+  const series = buckets.map((b) => {
+    const monitored = isHourMonitored(b.hour);
+    const total = monitored ? b.items.length : null;
+    const isPeak = monitored && maxCount > 0 && b.items.length === maxCount;
+
+    const pestCounts = [];
+    if (b.items.length > 0) {
+      const pMap = new Map();
+      const aMap = new Map();
+      b.items.forEach((ev) => {
+        const key = ev.pest_type && PEST_META[ev.pest_type] ? ev.pest_type : 'OTHER';
+        const label = PEST_META[key].label;
+        pMap.set(label, (pMap.get(label) || 0) + 1);
+        const area = ev.normalized_area && ev.normalized_area !== 'camera_patrol' ? ev.normalized_area : ev.location;
+        if (area) aMap.set(area, (aMap.get(area) || 0) + 1);
+      });
+      pMap.forEach((cnt, lbl) => pestCounts.push({ label: lbl, count: cnt }));
+      pestCounts.sort((x, y) => y.count - x.count);
+
+      const topAreaEntry = Array.from(aMap.entries()).sort((x, y) => y[1] - x[1])[0];
+      return {
+        hour: b.hour,
+        label: b.label,
+        windowLabel: b.windowLabel,
+        count: total,
+        isPeak,
+        pestCounts,
+        topArea: topAreaEntry ? topAreaEntry[0] : 'Store Floor',
+        monitored,
+      };
+    }
+
+    return {
+      hour: b.hour,
+      label: b.label,
+      windowLabel: b.windowLabel,
+      count: total,
+      isPeak: false,
+      pestCounts: [],
+      topArea: null,
+      monitored,
+    };
+  });
+
+  const peakHours = series.filter((pt) => pt.isPeak);
+  let insight = 'No confirmed pest activity recorded across monitored hours in this period.';
+  if (peakHours.length === 1) {
+    const pk = peakHours[0];
+    insight = `Most pest activity occurred between ${formatHourShort(pk.hour)} and ${formatHourShort((pk.hour + 1) % 24)}.`;
+  } else if (peakHours.length > 1) {
+    const shown = peakHours.slice(0, 2).map((pk) => pk.windowLabel).join(' and ');
+    const moreText = peakHours.length > 2 ? ` (+${peakHours.length - 2} more)` : '';
+    insight = `Peak pest activity tied between ${shown}${moreText} (${maxCount} sightings each).`;
+  }
+
+  return { series, maxCount, peakHours, insight };
+}
+
+/**
+ * Computes Inspection Progress counts and percentages across the 4 review statuses.
+ */
+export function computeInspectionProgress(eventsList) {
+  const total = eventsList.length;
+  const defs = [
+    { key: 'New', label: 'New', plural: 'New', color: '#ef4444', bg: '#fef2f2', border: '#fecaca' },
+    { key: 'To Check', label: 'To Check', plural: 'To Check', color: '#f59e0b', bg: '#fffbeb', border: '#fde68a' },
+    { key: 'Checked', label: 'Checked', plural: 'Checked', color: '#16a34a', bg: '#f0fdf4', border: '#bbf7d0' },
+    {
+      key: 'Incorrect Detection',
+      label: 'Incorrect Detection',
+      plural: 'Incorrect Detections',
+      color: '#64748b',
+      bg: '#f1f5f9',
+      border: '#cbd5e1',
+    },
+  ];
+
+  const segments = defs.map((def) => {
+    const count = eventsList.filter((ev) => ev.review_status === def.key).length;
+    const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+    return { ...def, count, pct };
+  });
+
+  const pendingCount =
+    (segments.find((s) => s.key === 'New')?.count || 0) +
+    (segments.find((s) => s.key === 'To Check')?.count || 0);
+
+  return { total, segments, pendingCount };
 }

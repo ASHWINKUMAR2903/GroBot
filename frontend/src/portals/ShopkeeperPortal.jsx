@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard,
   History,
@@ -6,11 +6,9 @@ import {
   CheckCircle2,
   Eye,
   PlusCircle,
-  Bell,
   Bug,
   MapPin,
   ArrowRight,
-  RefreshCw,
   Wrench,
   ThermometerSnowflake,
   ShoppingBasket,
@@ -19,15 +17,26 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   AlertTriangle,
   ShieldCheck,
+  List,
+  LayoutGrid,
+  X,
+  Clock,
+  Filter,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
   LineChart,
   Line,
+  AreaChart,
+  Area,
   BarChart,
   Bar,
+  PieChart,
+  Pie,
   Cell,
   LabelList,
   Legend,
@@ -52,6 +61,11 @@ import {
   computeSightingsComparison,
   buildPestTrendsSeries,
   buildAffectedAreasData,
+  getIstHour,
+  formatHourWindow,
+  buildPestDistributionData,
+  buildHourlyActivitySeries,
+  computeInspectionProgress,
 } from '../utils/shopAnalytics';
 
 function WrappedAreaTick({ x, y, payload }) {
@@ -140,14 +154,25 @@ export default function ShopkeeperPortal() {
   const [trendMode, setTrendMode] = useState('7d'); // 'today' | 'yesterday' | '7d' | '30d' | '12m' | 'all'
   const [breakdownPeriod, setBreakdownPeriod] = useState('all'); // 'today' | '7' | '30' | '90' | 'all'
 
-  // Sighting History & Photo Gallery filters
+  // Unified Sighting History filters, view mode & pagination
   const [historyPestFilter, setHistoryPestFilter] = useState('ALL');
   const [historyAreaFilter, setHistoryAreaFilter] = useState('ALL');
-  const [historyDateFilter, setHistoryDateFilter] = useState('all');
+  const [historyDateFilter, setHistoryDateFilter] = useState('7');
+  const [historyCustomRange, setHistoryCustomRange] = useState({ start: '', end: '' });
   const [historyStatusFilter, setHistoryStatusFilter] = useState('ALL');
-  const [galleryPestFilter, setGalleryPestFilter] = useState('ALL');
-  const [galleryAreaFilter, setGalleryAreaFilter] = useState('ALL');
-  const [galleryDateFilter, setGalleryDateFilter] = useState('all');
+  const [historyHourFilter, setHistoryHourFilter] = useState(null);
+  const [historyViewMode, setHistoryViewMode] = useState('list'); // 'list' | 'photo'
+  const [historyPage, setHistoryPage] = useState(1);
+  const [showHistoryGraphs, setShowHistoryGraphs] = useState(true);
+  const [isSmallScreen, setIsSmallScreen] = useState(
+    typeof window !== 'undefined' ? window.innerWidth <= 640 : false
+  );
+
+  useEffect(() => {
+    const onResize = () => setIsSmallScreen(window.innerWidth <= 640);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   // Modals
   const [selectedEvent, setSelectedEvent] = useState(null);
@@ -300,43 +325,157 @@ export default function ShopkeeperPortal() {
     [headerFilteredPestSightings]
   );
 
-  // Filtered Sighting History
-  const filteredSightingHistory = useMemo(() => {
-    const byDate = filterByPeriod(verifiedPestSightings, historyDateFilter, anchorMs);
-    return byDate.filter((ev) => {
-      if (historyPestFilter !== 'ALL' && ev.pest_type !== historyPestFilter) return false;
-      if (historyAreaFilter !== 'ALL' && ev.normalized_area !== historyAreaFilter) return false;
-      if (historyStatusFilter === 'NEEDS_CHECK') {
-        return ev.review_status === 'New' || ev.review_status === 'To Check';
+  const availableStoreAreas = useMemo(() => {
+    const extras = new Set();
+    verifiedPestSightings.forEach((ev) => {
+      if (
+        ev.normalized_area &&
+        ev.normalized_area !== 'camera_patrol' &&
+        !CONFIGURED_STORE_AREAS.includes(ev.normalized_area)
+      ) {
+        extras.add(ev.normalized_area);
       }
-      if (historyStatusFilter !== 'ALL' && ev.review_status !== historyStatusFilter) return false;
-      return true;
     });
-  }, [
-    verifiedPestSightings,
-    historyDateFilter,
-    historyPestFilter,
-    historyAreaFilter,
-    historyStatusFilter,
-    anchorMs,
-  ]);
+    return [...CONFIGURED_STORE_AREAS, ...Array.from(extras).sort()];
+  }, [verifiedPestSightings]);
 
-  // Filtered Pest Photo Gallery (inside Sighting History page)
-  const filteredGalleryPhotos = useMemo(() => {
-    const withPhotos = verifiedPestSightings.filter((ev) => Boolean(ev.image_url));
-    const byDate = filterByPeriod(withPhotos, galleryDateFilter, anchorMs);
-    return byDate.filter((ev) => {
-      if (galleryPestFilter !== 'ALL' && ev.pest_type !== galleryPestFilter) return false;
-      if (galleryAreaFilter !== 'ALL' && ev.normalized_area !== galleryAreaFilter) return false;
-      return true;
-    });
-  }, [verifiedPestSightings, galleryDateFilter, galleryPestFilter, galleryAreaFilter, anchorMs]);
+  // Common date-scoped sightings for Sighting History (excludes faulty-period & no-pest)
+  const historyDateScopedEvents = useMemo(
+    () =>
+      filterByPeriod(
+        verifiedPestSightings,
+        historyDateFilter,
+        anchorMs,
+        historyCustomRange
+      ),
+    [verifiedPestSightings, historyDateFilter, anchorMs, historyCustomRange]
+  );
 
-  const jumpToSightings = ({ pest = 'ALL', area = 'ALL', date = 'all', status = 'ALL' } = {}) => {
+  // Scoped events before status filter (used by Inspection Progress bar & table filtering)
+  const historyBaseBeforeStatus = useMemo(
+    () =>
+      historyDateScopedEvents.filter((ev) => {
+        if (historyPestFilter !== 'ALL' && ev.pest_type !== historyPestFilter) return false;
+        if (historyAreaFilter !== 'ALL' && ev.normalized_area !== historyAreaFilter) return false;
+        if (historyHourFilter !== null && getIstHour(ev.observed_at) !== historyHourFilter) {
+          return false;
+        }
+        return true;
+      }),
+    [historyDateScopedEvents, historyPestFilter, historyAreaFilter, historyHourFilter]
+  );
+
+  // Confirmed pest events strictly for graphs (excludes Incorrect Detection, faulty & no-pest)
+  const historyDoughnutEvents = useMemo(
+    () =>
+      historyDateScopedEvents.filter((ev) => {
+        if (ev.review_status === 'Incorrect Detection') return false;
+        if (historyAreaFilter !== 'ALL' && ev.normalized_area !== historyAreaFilter) return false;
+        if (historyHourFilter !== null && getIstHour(ev.observed_at) !== historyHourFilter) {
+          return false;
+        }
+        if (historyStatusFilter === 'NEEDS_CHECK') {
+          return ev.review_status === 'New' || ev.review_status === 'To Check';
+        }
+        if (historyStatusFilter !== 'ALL' && historyStatusFilter !== 'Incorrect Detection') {
+          return ev.review_status === historyStatusFilter;
+        }
+        return true;
+      }),
+    [historyDateScopedEvents, historyAreaFilter, historyHourFilter, historyStatusFilter]
+  );
+
+  const historyHourlyEvents = useMemo(
+    () =>
+      historyDateScopedEvents.filter((ev) => {
+        if (ev.review_status === 'Incorrect Detection') return false;
+        if (historyPestFilter !== 'ALL' && ev.pest_type !== historyPestFilter) return false;
+        if (historyAreaFilter !== 'ALL' && ev.normalized_area !== historyAreaFilter) return false;
+        if (historyStatusFilter === 'NEEDS_CHECK') {
+          return ev.review_status === 'New' || ev.review_status === 'To Check';
+        }
+        if (historyStatusFilter !== 'ALL' && historyStatusFilter !== 'Incorrect Detection') {
+          return ev.review_status === historyStatusFilter;
+        }
+        return true;
+      }),
+    [historyDateScopedEvents, historyPestFilter, historyAreaFilter, historyStatusFilter]
+  );
+
+  const pestDistribution = useMemo(
+    () => buildPestDistributionData(historyDoughnutEvents),
+    [historyDoughnutEvents]
+  );
+
+  const hourlyActivity = useMemo(
+    () =>
+      buildHourlyActivitySeries(
+        historyHourlyEvents,
+        shopAllEvents,
+        historyDateFilter,
+        historyCustomRange,
+        anchorMs
+      ),
+    [historyHourlyEvents, shopAllEvents, historyDateFilter, historyCustomRange, anchorMs]
+  );
+
+  const inspectionProgress = useMemo(
+    () => computeInspectionProgress(historyBaseBeforeStatus),
+    [historyBaseBeforeStatus]
+  );
+
+  // Final filtered records shared by List View and Photo View
+  const filteredSightingHistory = useMemo(
+    () =>
+      historyBaseBeforeStatus.filter((ev) => {
+        if (historyStatusFilter === 'NEEDS_CHECK') {
+          return ev.review_status === 'New' || ev.review_status === 'To Check';
+        }
+        if (historyStatusFilter !== 'ALL' && ev.review_status !== historyStatusFilter) {
+          return false;
+        }
+        return true;
+      }),
+    [historyBaseBeforeStatus, historyStatusFilter]
+  );
+
+  const HISTORY_PAGE_SIZE = 10;
+  const totalHistoryPages = Math.max(
+    1,
+    Math.ceil(filteredSightingHistory.length / HISTORY_PAGE_SIZE)
+  );
+  const currentHistoryPage = Math.min(historyPage, totalHistoryPages);
+  const paginatedSightings = useMemo(() => {
+    const start = (currentHistoryPage - 1) * HISTORY_PAGE_SIZE;
+    return filteredSightingHistory.slice(start, start + HISTORY_PAGE_SIZE);
+  }, [filteredSightingHistory, currentHistoryPage]);
+
+  const hasActiveHistoryFilters =
+    historyPestFilter !== 'ALL' ||
+    historyAreaFilter !== 'ALL' ||
+    historyDateFilter !== '7' ||
+    historyStatusFilter !== 'ALL' ||
+    historyHourFilter !== null ||
+    Boolean(historyCustomRange.start || historyCustomRange.end);
+
+  const clearHistoryFilters = () => {
+    setHistoryPestFilter('ALL');
+    setHistoryAreaFilter('ALL');
+    setHistoryDateFilter('7');
+    setHistoryCustomRange({ start: '', end: '' });
+    setHistoryStatusFilter('ALL');
+    setHistoryHourFilter(null);
+    setHistoryPage(1);
+  };
+
+  const jumpToSightings = ({ pest = 'ALL', area = 'ALL', date = '7', status = 'ALL' } = {}) => {
     setHistoryPestFilter(pest);
     setHistoryAreaFilter(area);
     setHistoryDateFilter(date);
+    setHistoryCustomRange({ start: '', end: '' });
     setHistoryStatusFilter(status);
+    setHistoryHourFilter(null);
+    setHistoryPage(1);
     setActiveTab('sightings');
   };
 
@@ -376,21 +515,22 @@ export default function ShopkeeperPortal() {
     { id: 'equipment', label: 'Equipment Status', icon: Cpu, badge: activeShopFaults.length },
   ];
 
-  // Single store account: store name shown once in header subtitle; keep only time-period dropdown here
-  const topbarRight = (
-    <select
-      aria-label="Time Period"
-      className="select-input"
-      value={headerRange}
-      onChange={(e) => handleHeaderRangeChange(e.target.value)}
-    >
-      <option value="today">Today</option>
-      <option value="7">Last 7 Days</option>
-      <option value="30">Last 30 Days</option>
-      <option value="90">Last 90 Days</option>
-      <option value="all">All Time</option>
-    </select>
-  );
+  // Single store account: keep global Time Period selector on My Shop only (Sighting History has its own unified filters)
+  const topbarRight =
+    activeTab === 'overview' ? (
+      <select
+        aria-label="Time Period"
+        className="select-input"
+        value={headerRange}
+        onChange={(e) => handleHeaderRangeChange(e.target.value)}
+      >
+        <option value="today">Today</option>
+        <option value="7">Last 7 Days</option>
+        <option value="30">Last 30 Days</option>
+        <option value="90">Last 90 Days</option>
+        <option value="all">All Time</option>
+      </select>
+    ) : null;
 
   // Modal prev/next navigation helper
   const galleryIndex =
@@ -1042,20 +1182,61 @@ export default function ShopkeeperPortal() {
         </>
       )}
 
-      {/* TAB 2: SIGHTING HISTORY & PEST PHOTO GALLERY */}
+      {/* TAB 2: SIGHTING HISTORY (Common Filters, Doughnut + Hourly Line, Inspection Progress, List/Photo View + Pagination) */}
       {!isInitialLoading && activeTab === 'sightings' && (
         <>
-          <div className="card">
-            <div className="card-header" style={{ flexWrap: 'wrap' }}>
-              <div>
-                <div className="card-title">Sighting History ({filteredSightingHistory.length})</div>
-              </div>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          {/* 1. SIGHTING HISTORY HEADING + GRAPH COLLAPSE TOGGLE */}
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '12px',
+            }}
+          >
+            <div>
+              <h2 style={{ fontSize: '20px', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
+                Sighting History ({filteredSightingHistory.length})
+              </h2>
+              <p style={{ fontSize: '13.5px', color: 'var(--text-secondary)', margin: '2px 0 0' }}>
+                See which pests were spotted, peak hours in your store, and sightings waiting for your review
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowHistoryGraphs((prev) => !prev)}
+            >
+              {showHistoryGraphs ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              {showHistoryGraphs ? 'Hide Graphs' : 'Show Graphs'}
+            </button>
+          </div>
+
+          {/* 2. COMMON FILTERS */}
+          <div className="card" style={{ padding: '16px 20px' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', flex: 1 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '13px', fontWeight: 700, color: 'var(--text-secondary)', marginRight: '4px' }}>
+                  <Filter size={14} />
+                  Filters:
+                </span>
                 <select
                   aria-label="Filter History by Pest Type"
                   className="select-input"
                   value={historyPestFilter}
-                  onChange={(e) => setHistoryPestFilter(e.target.value)}
+                  onChange={(e) => {
+                    setHistoryPestFilter(e.target.value);
+                    setHistoryPage(1);
+                  }}
                 >
                   <option value="ALL">All Pest Types</option>
                   {Object.entries(PEST_META).map(([k, m]) => (
@@ -1064,36 +1245,78 @@ export default function ShopkeeperPortal() {
                     </option>
                   ))}
                 </select>
+
                 <select
                   aria-label="Filter History by Area"
                   className="select-input"
                   value={historyAreaFilter}
-                  onChange={(e) => setHistoryAreaFilter(e.target.value)}
+                  onChange={(e) => {
+                    setHistoryAreaFilter(e.target.value);
+                    setHistoryPage(1);
+                  }}
                 >
                   <option value="ALL">All Store Areas</option>
-                  {CONFIGURED_STORE_AREAS.map((a) => (
+                  {availableStoreAreas.map((a) => (
                     <option key={a} value={a}>
                       {a}
                     </option>
                   ))}
                 </select>
+
                 <select
-                  aria-label="Filter History by Date"
+                  aria-label="Filter History by Time Period"
                   className="select-input"
                   value={historyDateFilter}
-                  onChange={(e) => setHistoryDateFilter(e.target.value)}
+                  onChange={(e) => {
+                    setHistoryDateFilter(e.target.value);
+                    setHistoryPage(1);
+                  }}
                 >
-                  <option value="all">All Time</option>
                   <option value="today">Today</option>
+                  <option value="yesterday">Yesterday</option>
                   <option value="7">Last 7 Days</option>
                   <option value="30">Last 30 Days</option>
                   <option value="90">Last 90 Days</option>
+                  <option value="all">All Time</option>
+                  <option value="custom">Custom Date Range</option>
                 </select>
+
+                {historyDateFilter === 'custom' && (
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <input
+                      type="date"
+                      aria-label="Custom Start Date"
+                      className="text-input"
+                      style={{ padding: '6px 8px', fontSize: '13px' }}
+                      value={historyCustomRange.start}
+                      onChange={(e) => {
+                        setHistoryCustomRange((prev) => ({ ...prev, start: e.target.value }));
+                        setHistoryPage(1);
+                      }}
+                    />
+                    <span style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>to</span>
+                    <input
+                      type="date"
+                      aria-label="Custom End Date"
+                      className="text-input"
+                      style={{ padding: '6px 8px', fontSize: '13px' }}
+                      value={historyCustomRange.end}
+                      onChange={(e) => {
+                        setHistoryCustomRange((prev) => ({ ...prev, end: e.target.value }));
+                        setHistoryPage(1);
+                      }}
+                    />
+                  </div>
+                )}
+
                 <select
                   aria-label="Filter History by Inspection Status"
                   className="select-input"
                   value={historyStatusFilter}
-                  onChange={(e) => setHistoryStatusFilter(e.target.value)}
+                  onChange={(e) => {
+                    setHistoryStatusFilter(e.target.value);
+                    setHistoryPage(1);
+                  }}
                 >
                   <option value="ALL">All Statuses</option>
                   <option value="NEEDS_CHECK">Needs Checking (New + To Check)</option>
@@ -1103,179 +1326,731 @@ export default function ShopkeeperPortal() {
                   <option value="Incorrect Detection">Incorrect Detection</option>
                 </select>
               </div>
+
+              {hasActiveHistoryFilters && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={clearHistoryFilters}
+                >
+                  <X size={14} />
+                  Clear Filters
+                </button>
+              )}
             </div>
 
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Time (IST)</th>
-                    <th>Store Area</th>
-                    <th>Pest Type</th>
-                    <th>Photo</th>
-                    <th>Status</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredSightingHistory.map((ev) => {
-                    const sp = ev.pest_type ? PEST_META[ev.pest_type] : PEST_META.OTHER;
-                    const isChecked = ev.review_status === 'Checked';
-                    return (
-                      <tr
-                        key={ev.event_id}
-                        style={{ background: isChecked ? '#f0fdf4' : undefined }}
-                      >
-                        <td style={{ whiteSpace: 'nowrap' }}>{formatIstDateTime(ev.observed_at)}</td>
-                        <td style={{ fontWeight: 600 }}>{ev.location}</td>
-                        <td>
-                          <span style={{ fontWeight: 700 }}>
-                            {sp.emoji} {sp.label}
-                          </span>
-                          {ev.is_test_record && (
-                            <span className="badge badge-sim" style={{ marginLeft: '6px' }}>
-                              Test
-                            </span>
-                          )}
-                        </td>
-                        <td>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenSightingModal(ev, filteredSightingHistory)}
-                            style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer' }}
+            {hasActiveHistoryFilters && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--border-light)' }}>
+                <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)', alignSelf: 'center' }}>
+                  Active filters:
+                </span>
+                {historyPestFilter !== 'ALL' && (
+                  <button
+                    type="button"
+                    className="filter-chip"
+                    onClick={() => {
+                      setHistoryPestFilter('ALL');
+                      setHistoryPage(1);
+                    }}
+                  >
+                    Pest: {PEST_META[historyPestFilter]?.label || historyPestFilter} <X size={12} />
+                  </button>
+                )}
+                {historyAreaFilter !== 'ALL' && (
+                  <button
+                    type="button"
+                    className="filter-chip"
+                    onClick={() => {
+                      setHistoryAreaFilter('ALL');
+                      setHistoryPage(1);
+                    }}
+                  >
+                    Area: {historyAreaFilter} <X size={12} />
+                  </button>
+                )}
+                {historyHourFilter !== null && (
+                  <button
+                    type="button"
+                    className="filter-chip"
+                    onClick={() => {
+                      setHistoryHourFilter(null);
+                      setHistoryPage(1);
+                    }}
+                  >
+                    <Clock size={12} /> Time: {formatHourWindow(historyHourFilter)} <X size={12} />
+                  </button>
+                )}
+                {historyDateFilter !== '7' && (
+                  <button
+                    type="button"
+                    className="filter-chip"
+                    onClick={() => {
+                      setHistoryDateFilter('7');
+                      setHistoryCustomRange({ start: '', end: '' });
+                      setHistoryPage(1);
+                    }}
+                  >
+                    Period:{' '}
+                    {historyDateFilter === 'today'
+                      ? 'Today'
+                      : historyDateFilter === 'yesterday'
+                        ? 'Yesterday'
+                        : historyDateFilter === '30'
+                          ? 'Last 30 Days'
+                          : historyDateFilter === '90'
+                            ? 'Last 90 Days'
+                            : historyDateFilter === 'all'
+                              ? 'All Time'
+                              : 'Custom Range'}{' '}
+                    <X size={12} />
+                  </button>
+                )}
+                {historyStatusFilter !== 'ALL' && (
+                  <button
+                    type="button"
+                    className="filter-chip"
+                    onClick={() => {
+                      setHistoryStatusFilter('ALL');
+                      setHistoryPage(1);
+                    }}
+                  >
+                    Status: {historyStatusFilter === 'NEEDS_CHECK' ? 'Needs Checking' : historyStatusFilter} <X size={12} />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 3. COLLAPSIBLE GRAPH SECTION (LEFT: PESTS FOUND DOUGHNUT · RIGHT: HOURLY PEST ACTIVITY LINE) */}
+          {showHistoryGraphs && (
+            <div className="history-charts-grid">
+              {/* LEFT SIDE: PESTS FOUND DOUGHNUT CHART */}
+              <div className="card history-chart-card">
+                <div className="card-header" style={{ marginBottom: '10px' }}>
+                  <div>
+                    <div className="card-title">Pests Found</div>
+                    <div className="card-desc">Click any pest type to filter records</div>
+                  </div>
+                  {historyPestFilter !== 'ALL' && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setHistoryPestFilter('ALL');
+                        setHistoryPage(1);
+                      }}
+                    >
+                      Show All
+                    </button>
+                  )}
+                </div>
+
+                {pestDistribution.total === 0 ? (
+                  <div className="history-chart-empty">
+                    No confirmed pest sightings in this period.
+                  </div>
+                ) : (
+                  <div className="doughnut-layout">
+                    <div className="doughnut-wrap">
+                      <ResponsiveContainer>
+                        <PieChart>
+                          <Pie
+                            data={pestDistribution.items}
+                            dataKey="count"
+                            nameKey="label"
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={56}
+                            outerRadius={84}
+                            paddingAngle={2}
+                            stroke="#ffffff"
+                            strokeWidth={2}
+                            isAnimationActive
+                            onClick={(entry) => {
+                              if (!entry?.key) return;
+                              setHistoryPestFilter((prev) =>
+                                prev === entry.key ? 'ALL' : entry.key
+                              );
+                              setHistoryPage(1);
+                            }}
+                            style={{ cursor: 'pointer' }}
                           >
-                            <NightVisionSnapshot event={ev} thumb />
+                            {pestDistribution.items.map((item) => {
+                              const isSelected =
+                                historyPestFilter === 'ALL' || historyPestFilter === item.key;
+                              return (
+                                <Cell
+                                  key={item.key}
+                                  fill={item.color}
+                                  fillOpacity={isSelected ? 1 : 0.25}
+                                />
+                              );
+                            })}
+                          </Pie>
+                          <Tooltip
+                            formatter={(value, _name, props) => {
+                              const pct = props?.payload?.pct ?? 0;
+                              return [`${value} sightings (${pct}%)`, props?.payload?.label || 'Pest'];
+                            }}
+                          />
+                        </PieChart>
+                      </ResponsiveContainer>
+                      <div className="doughnut-center" aria-hidden="true">
+                        <div className="doughnut-center-num">{pestDistribution.total}</div>
+                        <div className="doughnut-center-label">Sightings</div>
+                      </div>
+                    </div>
+
+                    <div className="doughnut-legend">
+                      {pestDistribution.items.map((item) => {
+                        const isSelected = historyPestFilter === item.key;
+                        const isDimmed = historyPestFilter !== 'ALL' && !isSelected;
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            className={`doughnut-legend-row ${item.isTop ? 'is-top' : ''} ${isSelected ? 'is-selected' : ''}`}
+                            style={{ opacity: isDimmed ? 0.5 : 1 }}
+                            onClick={() => {
+                              setHistoryPestFilter((prev) =>
+                                prev === item.key ? 'ALL' : item.key
+                              );
+                              setHistoryPage(1);
+                            }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                              <span
+                                style={{
+                                  width: '10px',
+                                  height: '10px',
+                                  borderRadius: '999px',
+                                  background: item.color,
+                                  flexShrink: 0,
+                                }}
+                              />
+                              <span style={{ fontSize: '16px' }}>{item.emoji}</span>
+                              <span style={{ fontWeight: 700, fontSize: '13.5px', color: 'var(--text-primary)' }}>
+                                {item.label}
+                              </span>
+                              {item.isTop && (
+                                <span
+                                  style={{
+                                    fontSize: '10px',
+                                    fontWeight: 700,
+                                    padding: '1px 6px',
+                                    borderRadius: '999px',
+                                    background: '#fef2f2',
+                                    color: '#dc2626',
+                                  }}
+                                >
+                                  Top
+                                </span>
+                              )}
+                            </span>
+                            <span style={{ fontWeight: 700, fontSize: '13px', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                              {item.count} ({item.pct}%)
+                            </span>
                           </button>
-                        </td>
-                        <td>
-                          <span className={`badge ${getReviewBadgeClass(ev.review_status)}`}>
-                            {ev.review_status}
-                          </span>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => handleOpenSightingModal(ev, filteredSightingHistory)}
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="history-insight-box">
+                  {pestDistribution.insight}
+                </div>
+              </div>
+
+              {/* RIGHT SIDE: HOURLY PEST ACTIVITY LINE CHART */}
+              <div className="card history-chart-card">
+                <div className="card-header" style={{ marginBottom: '10px' }}>
+                  <div>
+                    <div className="card-title">What Time Are Pests Most Active?</div>
+                    <div className="card-desc">
+                      Hourly activity in IST · Orange highlights peak hour (click a point to filter)
+                    </div>
+                  </div>
+                  {historyHourFilter !== null && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setHistoryHourFilter(null);
+                        setHistoryPage(1);
+                      }}
+                    >
+                      Clear Hour
+                    </button>
+                  )}
+                </div>
+
+                <div style={{ width: '100%', height: 225 }}>
+                  <ResponsiveContainer>
+                    <AreaChart
+                      data={hourlyActivity.series}
+                      margin={{ top: 12, right: 16, left: 20, bottom: 28 }}
+                      onClick={(state) => {
+                        const pt = state?.activePayload?.[0]?.payload;
+                        if (pt && typeof pt.hour === 'number') {
+                          setHistoryHourFilter((prev) =>
+                            prev === pt.hour ? null : pt.hour
+                          );
+                          setHistoryPage(1);
+                        }
+                      }}
+                    >
+                      <defs>
+                        <linearGradient id="hourlyActivityFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#22c55e" stopOpacity={0.32} />
+                          <stop offset="95%" stopColor="#22c55e" stopOpacity={0.04} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e5ece8" />
+                      <XAxis
+                        dataKey="label"
+                        interval={isSmallScreen ? 3 : 2}
+                        tick={{ fontSize: 11.5, fill: '#334155' }}
+                        label={{
+                          value: 'Time of Day',
+                          position: 'insideBottom',
+                          offset: -18,
+                          style: { textAnchor: 'middle' },
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          fill: '#334155',
+                        }}
+                      />
+                      <YAxis
+                        width={50}
+                        allowDecimals={false}
+                        tick={{ fontSize: 12, fill: '#334155' }}
+                        label={{
+                          value: 'Number of Sightings',
+                          angle: -90,
+                          position: 'insideLeft',
+                          offset: -4,
+                          style: { textAnchor: 'middle' },
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          fill: '#334155',
+                        }}
+                      />
+                      <Tooltip
+                        content={({ active, payload }) => {
+                          if (!active || !payload || !payload.length) return null;
+                          const pt = payload[0].payload;
+                          return (
+                            <div
+                              style={{
+                                background: '#ffffff',
+                                border: '1px solid var(--border-strong)',
+                                borderRadius: '10px',
+                                padding: '10px 12px',
+                                fontSize: '12.5px',
+                                boxShadow: 'var(--shadow-md)',
+                                minWidth: '175px',
+                              }}
                             >
-                              <Eye size={13} />
-                              Inspect
-                            </button>
-                            {ev.review_status === 'New' && (
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                onClick={() => updateEventReview(ev.event_id, 'To Check')}
-                              >
-                                To Check
-                              </button>
-                            )}
-                            {ev.review_status !== 'Checked' && (
-                              <button
-                                type="button"
-                                className="btn btn-success btn-sm"
-                                onClick={() => updateEventReview(ev.event_id, 'Checked')}
-                              >
-                                Checked
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
+                              <div style={{ fontWeight: 700, marginBottom: '4px', color: 'var(--text-primary)' }}>
+                                Time: {pt.windowLabel}
+                              </div>
+                              <div style={{ marginBottom: pt.pestCounts.length > 0 ? '6px' : 0 }}>
+                                Total sightings:{' '}
+                                <strong>
+                                  {pt.count === null ? 'No monitoring data' : pt.count}
+                                </strong>
+                              </div>
+                              {pt.pestCounts.map((pc) => (
+                                <div key={pc.label} style={{ color: 'var(--text-secondary)' }}>
+                                  {pc.label}: <strong>{pc.count}</strong>
+                                </div>
+                              ))}
+                              {pt.topArea && (
+                                <div style={{ marginTop: '6px', paddingTop: '5px', borderTop: '1px solid var(--border-light)', color: '#0f4630', fontWeight: 600 }}>
+                                  Most affected area: {pt.topArea}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        }}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="count"
+                        stroke="#0f4630"
+                        strokeWidth={2.5}
+                        fill="url(#hourlyActivityFill)"
+                        connectNulls={false}
+                        dot={(dotProps) => {
+                          const { cx, cy, payload } = dotProps;
+                          if (cx == null || cy == null || payload?.count === null) return null;
+                          const isSelectedHour = historyHourFilter === payload.hour;
+                          const isPeak = payload.isPeak;
+                          return (
+                            <circle
+                              key={`dot-${payload.hour}`}
+                              cx={cx}
+                              cy={cy}
+                              r={isSelectedHour ? 7 : isPeak ? 6 : 3}
+                              fill={isPeak ? '#f97316' : isSelectedHour ? '#2563eb' : '#0f4630'}
+                              stroke="#ffffff"
+                              strokeWidth={isPeak || isSelectedHour ? 2 : 1}
+                              style={{ cursor: 'pointer' }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setHistoryHourFilter((prev) =>
+                                  prev === payload.hour ? null : payload.hour
+                                );
+                                setHistoryPage(1);
+                              }}
+                            />
+                          );
+                        }}
+                        activeDot={{ r: 6, fill: '#f97316', stroke: '#ffffff', strokeWidth: 2 }}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <div className="history-insight-box">
+                  {hourlyActivity.insight}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 4. INSPECTION PROGRESS BAR (Below both graphs) */}
+          <div className="card" style={{ padding: '16px 20px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <div className="card-title" style={{ fontSize: '16px' }}>Inspection Progress</div>
+                <span className="badge badge-neutral">{inspectionProgress.total} Total Sightings</span>
+              </div>
+              <span
+                style={{
+                  fontSize: '13.5px',
+                  fontWeight: 700,
+                  color: inspectionProgress.pendingCount > 0 ? '#d97706' : '#15803d',
+                }}
+              >
+                {inspectionProgress.pendingCount > 0
+                  ? `${inspectionProgress.pendingCount} ${inspectionProgress.pendingCount === 1 ? 'sighting needs' : 'sightings need'} your attention`
+                  : inspectionProgress.total > 0
+                    ? 'All sightings in this view have been reviewed'
+                    : 'No sightings in selected filters'}
+              </span>
+            </div>
+
+            <div className="progress-track" role="group" aria-label="Inspection Progress Breakdown">
+              {inspectionProgress.total === 0 ? (
+                <div style={{ width: '100%', height: '100%', background: '#e2e8f0' }} />
+              ) : (
+                inspectionProgress.segments
+                  .filter((seg) => seg.count > 0)
+                  .map((seg) => {
+                    const widthPct = (seg.count / inspectionProgress.total) * 100;
+                    const active = historyStatusFilter === seg.key;
+                    return (
+                      <button
+                        key={seg.key}
+                        type="button"
+                        title={`${seg.label}: ${seg.count} (${seg.pct}%) — Click to filter`}
+                        onClick={() => {
+                          setHistoryStatusFilter((prev) => (prev === seg.key ? 'ALL' : seg.key));
+                          setHistoryPage(1);
+                        }}
+                        style={{
+                          width: `${widthPct}%`,
+                          height: '100%',
+                          background: seg.color,
+                          border: 'none',
+                          cursor: 'pointer',
+                          opacity: historyStatusFilter === 'ALL' || active ? 1 : 0.35,
+                          transition: 'width 0.25s ease, opacity 0.2s ease',
+                        }}
+                      />
                     );
-                  })}
-                </tbody>
-              </table>
+                  })
+              )}
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '12px' }}>
+              {inspectionProgress.segments.map((seg) => {
+                const active = historyStatusFilter === seg.key;
+                return (
+                  <button
+                    key={seg.key}
+                    type="button"
+                    onClick={() => {
+                      setHistoryStatusFilter((prev) => (prev === seg.key ? 'ALL' : seg.key));
+                      setHistoryPage(1);
+                    }}
+                    className={`progress-pill ${active ? 'active' : ''}`}
+                    style={{
+                      background: seg.bg,
+                      borderColor: active ? seg.color : seg.border,
+                      color: '#0f172a',
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: '10px',
+                        height: '10px',
+                        borderRadius: '999px',
+                        background: seg.color,
+                        flexShrink: 0,
+                      }}
+                    />
+                    <strong>{seg.count}</strong> {seg.count === 1 ? seg.label : seg.plural} ({seg.pct}%)
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* PEST PHOTO GALLERY (Moved inside Sightings page) */}
+          {/* 5. VIEW TOGGLE + FILTERED SIGHTING RECORDS + PAGINATION */}
           <div className="card">
-            <div className="card-header" style={{ flexWrap: 'wrap' }}>
+            <div className="card-header" style={{ alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
               <div>
-                <div className="card-title">Pest Photo Gallery ({filteredGalleryPhotos.length})</div>
+                <div className="card-title">
+                  Sighting Records ({filteredSightingHistory.length})
+                </div>
+                <div className="card-desc">
+                  {filteredSightingHistory.length > 0
+                    ? `Showing ${(currentHistoryPage - 1) * HISTORY_PAGE_SIZE + 1}–${Math.min(
+                        currentHistoryPage * HISTORY_PAGE_SIZE,
+                        filteredSightingHistory.length
+                      )} of ${filteredSightingHistory.length} records`
+                    : 'No sightings match the selected filters'}
+                </div>
               </div>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                <select
-                  aria-label="Gallery Pest Filter"
-                  className="select-input"
-                  value={galleryPestFilter}
-                  onChange={(e) => setGalleryPestFilter(e.target.value)}
+
+              <div className="view-toggle-group" role="tablist" aria-label="Sighting History View Mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={historyViewMode === 'list'}
+                  className={`view-toggle-btn ${historyViewMode === 'list' ? 'active' : ''}`}
+                  onClick={() => setHistoryViewMode('list')}
                 >
-                  <option value="ALL">All Pest Types</option>
-                  {Object.entries(PEST_META).map(([k, m]) => (
-                    <option key={k} value={k}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Gallery Area Filter"
-                  className="select-input"
-                  value={galleryAreaFilter}
-                  onChange={(e) => setGalleryAreaFilter(e.target.value)}
+                  <List size={15} />
+                  List View
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={historyViewMode === 'photo'}
+                  className={`view-toggle-btn ${historyViewMode === 'photo' ? 'active' : ''}`}
+                  onClick={() => setHistoryViewMode('photo')}
                 >
-                  <option value="ALL">All Areas</option>
-                  {CONFIGURED_STORE_AREAS.map((a) => (
-                    <option key={a} value={a}>
-                      {a}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Gallery Date Filter"
-                  className="select-input"
-                  value={galleryDateFilter}
-                  onChange={(e) => setGalleryDateFilter(e.target.value)}
-                >
-                  <option value="all">All Time</option>
-                  <option value="today">Today</option>
-                  <option value="7">Last 7 Days</option>
-                  <option value="30">Last 30 Days</option>
-                  <option value="90">Last 90 Days</option>
-                </select>
+                  <LayoutGrid size={15} />
+                  Photo View
+                </button>
               </div>
             </div>
 
-            {filteredGalleryPhotos.length === 0 ? (
-              <p style={{ fontSize: '14px', color: 'var(--text-muted)' }}>
-                No captured pest photographs match the selected filters.
-              </p>
+            {filteredSightingHistory.length === 0 ? (
+              <div
+                style={{
+                  padding: '28px 20px',
+                  textAlign: 'center',
+                  borderRadius: '12px',
+                  background: 'var(--bg-subtle)',
+                  border: '1px dashed var(--border-strong)',
+                }}
+              >
+                <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                  No pest sightings found for the selected filters
+                </div>
+                <p style={{ fontSize: '13.5px', color: 'var(--text-secondary)', margin: '6px 0 14px' }}>
+                  {historyDateFilter === '7' && verifiedPestSightings.length > 0
+                    ? 'There are no records in the Last 7 Days for this selection. You can switch to All Time or clear filters.'
+                    : 'Try expanding the Time Period or clearing active filters.'}
+                </p>
+                <div style={{ display: 'inline-flex', gap: '8px', flexWrap: 'wrap' }}>
+                  {historyDateFilter !== 'all' && verifiedPestSightings.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        setHistoryDateFilter('all');
+                        setHistoryPage(1);
+                      }}
+                    >
+                      Show All Time
+                    </button>
+                  )}
+                  {hasActiveHistoryFilters && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={clearHistoryFilters}
+                    >
+                      Clear Filters
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : historyViewMode === 'list' ? (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Time (IST)</th>
+                      <th>Store Area</th>
+                      <th>Pest Type</th>
+                      <th>Photo</th>
+                      <th>Status</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {paginatedSightings.map((ev) => {
+                      const sp = ev.pest_type ? PEST_META[ev.pest_type] : PEST_META.OTHER;
+                      const isChecked = ev.review_status === 'Checked';
+                      return (
+                        <tr
+                          key={ev.event_id}
+                          style={{ background: isChecked ? '#f0fdf4' : undefined }}
+                        >
+                          <td style={{ whiteSpace: 'nowrap' }}>{formatIstDateTime(ev.observed_at)}</td>
+                          <td style={{ fontWeight: 600 }}>{ev.location}</td>
+                          <td>
+                            <span style={{ fontWeight: 700 }}>
+                              {sp.emoji} {sp.label}
+                            </span>
+                            {ev.is_test_record && (
+                              <span className="badge badge-sim" style={{ marginLeft: '6px' }}>
+                                Test
+                              </span>
+                            )}
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenSightingModal(ev, filteredSightingHistory)}
+                              style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer' }}
+                            >
+                              <NightVisionSnapshot event={ev} thumb />
+                            </button>
+                          </td>
+                          <td>
+                            <span className={`badge ${getReviewBadgeClass(ev.review_status)}`}>
+                              {ev.review_status}
+                            </span>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => handleOpenSightingModal(ev, filteredSightingHistory)}
+                              >
+                                <Eye size={13} />
+                                Inspect
+                              </button>
+                              {ev.review_status === 'New' && (
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-sm"
+                                  onClick={() => updateEventReview(ev.event_id, 'To Check')}
+                                >
+                                  To Check
+                                </button>
+                              )}
+                              {ev.review_status !== 'Checked' && (
+                                <button
+                                  type="button"
+                                  className="btn btn-success btn-sm"
+                                  onClick={() => updateEventReview(ev.event_id, 'Checked')}
+                                >
+                                  Checked
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             ) : (
-              <div className="grid-4">
-                {filteredGalleryPhotos.slice(0, 24).map((ev) => {
+              <div className="photo-view-grid">
+                {paginatedSightings.map((ev) => {
                   const sp = ev.pest_type ? PEST_META[ev.pest_type] : PEST_META.OTHER;
                   return (
                     <div
-                      key={`gal-${ev.event_id}`}
-                      onClick={() => handleOpenSightingModal(ev, filteredGalleryPhotos)}
-                      style={{
-                        border: '1px solid var(--border-light)',
-                        borderRadius: '12px',
-                        padding: '10px',
-                        cursor: 'pointer',
-                        background: 'var(--bg-subtle)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '8px',
-                      }}
+                      key={`photo-${ev.event_id}`}
+                      onClick={() => handleOpenSightingModal(ev, filteredSightingHistory)}
+                      className="photo-view-card"
                     >
                       <NightVisionSnapshot event={ev} compact showProvenance />
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13.5px', fontWeight: 700 }}>
-                        <span>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                        <span style={{ fontSize: '14.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
                           {sp.emoji} {sp.label}
                         </span>
                         <span className={`badge ${getReviewBadgeClass(ev.review_status)}`}>
                           {ev.review_status}
                         </span>
                       </div>
+                      <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                        {ev.location}
+                      </div>
                       <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                        {ev.location} · {formatIstDateTime(ev.observed_at)}
+                        {formatIstDateTime(ev.observed_at)} IST
                       </div>
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {/* PAGINATION (10 RECORDS PER PAGE) */}
+            {filteredSightingHistory.length > HISTORY_PAGE_SIZE && (
+              <div className="pagination-bar">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={currentHistoryPage <= 1}
+                  onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft size={14} />
+                  Prev
+                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  {Array.from({ length: totalHistoryPages }, (_, i) => i + 1)
+                    .filter(
+                      (pageNum) =>
+                        pageNum === 1 ||
+                        pageNum === totalHistoryPages ||
+                        Math.abs(pageNum - currentHistoryPage) <= 1
+                    )
+                    .map((pageNum, idx, arr) => (
+                      <React.Fragment key={pageNum}>
+                        {idx > 0 && pageNum - arr[idx - 1] > 1 && (
+                          <span style={{ fontSize: '13px', color: 'var(--text-muted)', padding: '0 2px' }}>…</span>
+                        )}
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${pageNum === currentHistoryPage ? 'btn-primary' : 'btn-secondary'}`}
+                          onClick={() => setHistoryPage(pageNum)}
+                        >
+                          {pageNum}
+                        </button>
+                      </React.Fragment>
+                    ))}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={currentHistoryPage >= totalHistoryPages}
+                  onClick={() => setHistoryPage((p) => Math.min(totalHistoryPages, p + 1))}
+                >
+                  Next
+                  <ChevronRight size={14} />
+                </button>
               </div>
             )}
           </div>
