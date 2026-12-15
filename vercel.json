@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/cloud-api/(.*)",
+      "destination": "/api/cloud-proxy?__path=$1"
+    },
+    {
+      "source": "/grobot-api/(.*)",
+      "destination": "/api/grobot-proxy?__path=$1"
+    }
+  ]
+}
