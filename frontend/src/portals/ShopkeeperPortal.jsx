@@ -376,25 +376,20 @@ export default function ShopkeeperPortal() {
     { id: 'equipment', label: 'Equipment Status', icon: Cpu, badge: activeShopFaults.length },
   ];
 
-  // Single store account: no store dropdown, no technical IDs, only 1 time-period dropdown
+  // Single store account: store name shown once in header subtitle; keep only time-period dropdown here
   const topbarRight = (
-    <>
-      <span className="badge badge-success" style={{ padding: '7px 13px', fontSize: '13px' }}>
-        {currentShop.name}
-      </span>
-      <select
-        aria-label="Time Period"
-        className="select-input"
-        value={headerRange}
-        onChange={(e) => handleHeaderRangeChange(e.target.value)}
-      >
-        <option value="today">Today</option>
-        <option value="7">Last 7 Days</option>
-        <option value="30">Last 30 Days</option>
-        <option value="90">Last 90 Days</option>
-        <option value="all">All Time</option>
-      </select>
-    </>
+    <select
+      aria-label="Time Period"
+      className="select-input"
+      value={headerRange}
+      onChange={(e) => handleHeaderRangeChange(e.target.value)}
+    >
+      <option value="today">Today</option>
+      <option value="7">Last 7 Days</option>
+      <option value="30">Last 30 Days</option>
+      <option value="90">Last 90 Days</option>
+      <option value="all">All Time</option>
+    </select>
   );
 
   // Modal prev/next navigation helper
@@ -468,7 +463,7 @@ export default function ShopkeeperPortal() {
                   Automated Store Pest Detection
                 </div>
                 <div style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)' }}>
-                  Smart Pest Protection for {currentShop.name}
+                  Smart Store Pest Protection
                 </div>
                 <div style={{ fontSize: '13.5px', color: 'var(--text-secondary)', marginTop: '3px' }}>
                   Cameras &amp; store area monitors watch for Rats, Cockroaches, Lizards, Snakes, and Cats so you know exactly which shelf needs cleaning.
@@ -597,6 +592,39 @@ export default function ShopkeeperPortal() {
               </div>
             </div>
           </div>
+
+          {/* EQUIPMENT CHECK NOTICE (Short & non-technical, above Most Affected Areas) */}
+          {activeShopFaults.length > 0 && (
+            <div className="fault-banner">
+              <div className="fault-banner-left">
+                <div className="fault-banner-icon">
+                  <AlertTriangle size={20} />
+                </div>
+                <div>
+                  <h3>
+                    {activeShopFaults[0].formal_area} monitor needs a repair check
+                  </h3>
+                  <p>
+                    Technician notified automatically ·{' '}
+                    <span className="badge badge-warning">
+                      {activeShopFaults[0].status === 'Open'
+                        ? 'Needs Repair'
+                        : activeShopFaults[0].status === 'Investigating'
+                          ? 'Technician Assigned'
+                          : 'Being Fixed'}
+                    </span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={() => setActiveTab('equipment')}
+              >
+                View Equipment
+              </button>
+            </div>
+          )}
 
           {/* 3. MOST AFFECTED AREAS GRAPH (Vertical Bar Chart, Sorted High->Low, Priority Colors) */}
           <div className="card">
