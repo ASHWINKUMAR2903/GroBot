@@ -600,13 +600,13 @@ export default function ShopkeeperPortal() {
                   }}
                 >
                   <ShieldCheck size={15} />
-                  Automatic Pest Monitoring
+                  GROBOT · SMART STORE MONITORING
                 </div>
                 <div style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)' }}>
-                  Store Pest Monitoring
+                  Automated Pest Detection
                 </div>
                 <div style={{ fontSize: '13.5px', color: 'var(--text-secondary)', marginTop: '3px' }}>
-                  The camera and movement detectors help identify pest activity, so you know which areas need checking.
+                  GROBOT detects and identifies pests, captures photographic evidence and highlights the areas that need your attention.
                 </div>
               </div>
               <button
