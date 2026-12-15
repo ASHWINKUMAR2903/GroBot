@@ -600,13 +600,13 @@ export default function ShopkeeperPortal() {
                   }}
                 >
                   <ShieldCheck size={15} />
-                  Automated Store Pest Detection
+                  Automatic Pest Monitoring
                 </div>
                 <div style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)' }}>
-                  Smart Store Pest Protection
+                  Store Pest Monitoring
                 </div>
                 <div style={{ fontSize: '13.5px', color: 'var(--text-secondary)', marginTop: '3px' }}>
-                  Cameras &amp; store area monitors watch for Rats, Cockroaches, Lizards, Snakes, and Cats so you know exactly which shelf needs cleaning.
+                  The camera and movement detectors help identify pest activity, so you know which areas need checking.
                 </div>
               </div>
               <button
