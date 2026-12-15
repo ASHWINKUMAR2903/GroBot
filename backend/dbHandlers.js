@@ -1,5 +1,31 @@
 import { getDb } from './db.js';
 
+export function handleGetConfig() {
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      users: {
+        adminName: process.env.ADMIN_NAME || 'Shubham Negi',
+        adminEmail: process.env.ADMIN_EMAIL || 'admin@grobot.retail',
+        defaultShopId: process.env.DEFAULT_SHOP_ID || 'SHOP-001',
+        defaultShopkeeperName: process.env.DEFAULT_SHOPKEEPER_NAME || 'Ramesh Nair',
+        defaultTechnicianName: process.env.DEFAULT_TECHNICIAN_NAME || 'Karthik Rao (Tech-01)',
+        defaultTechnicianEmail: process.env.DEFAULT_TECHNICIAN_EMAIL || 'tech01@grobot.retail',
+        defaultTechnicianPhone: process.env.DEFAULT_TECHNICIAN_PHONE || '',
+      },
+      maintenance: {
+        autoBlockObservations:
+          String(process.env.MAINTENANCE_AUTO_BLOCK_OBSERVATIONS ?? 'true').toLowerCase() !== 'false',
+        defaultSeverity: process.env.MAINTENANCE_DEFAULT_SEVERITY || 'High',
+        requireAllChecks:
+          String(process.env.MAINTENANCE_REQUIRE_ALL_CHECKS ?? 'true').toLowerCase() !== 'false',
+        cooldownSeconds: Number(process.env.MAINTENANCE_COOLDOWN_SECONDS || 120),
+      },
+    },
+  };
+}
+
 export async function handleDbHealth() {
   try {
     const db = await getDb();
@@ -179,6 +205,8 @@ export async function handleCreateTicket(payload) {
   try {
     const db = await getDb();
     const now = new Date().toISOString();
+    const autoBlockEnv =
+      String(process.env.MAINTENANCE_AUTO_BLOCK_OBSERVATIONS ?? 'true').toLowerCase() !== 'false';
     const doc = {
       ticket_id: ticket_id || `TKT-MDB-${Date.now()}`,
       shop_id,
@@ -188,14 +216,15 @@ export async function handleCreateTicket(payload) {
       formal_area: formal_area || 'Store Floor',
       component: component || device_id,
       pin_interface: pin_interface || 'Store Service Request',
-      severity: severity || 'High',
+      severity: severity || process.env.MAINTENANCE_DEFAULT_SEVERITY || 'High',
       status: status || 'Open',
       title,
       description: description || '',
       reported_at: now,
       updated_at: now,
-      assigned_to: 'Karthik Rao (Tech-01)',
-      blocks_observations: Boolean(blocks_observations),
+      assigned_to: process.env.DEFAULT_TECHNICIAN_NAME || 'Karthik Rao (Tech-01)',
+      blocks_observations:
+        blocks_observations !== undefined ? Boolean(blocks_observations) : autoBlockEnv,
       diagnostics: Array.isArray(diagnostics) ? diagnostics : [],
       notes: notes || '',
     };

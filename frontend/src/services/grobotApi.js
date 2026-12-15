@@ -183,6 +183,11 @@ export async function awsSessionLogout() {
 
 // --- Node.js + MongoDB Backend Client ---
 
+export async function fetchWorkflowConfig() {
+  const res = await fetch(`${DB_PROXY}/config`);
+  return res.json();
+}
+
 export async function fetchMongoHealth() {
   const res = await fetch(`${DB_PROXY}/health`);
   return res.json();

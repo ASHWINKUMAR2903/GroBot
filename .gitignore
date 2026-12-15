@@ -4,5 +4,9 @@ backend/node_modules
 dist
 frontend/dist
 .env
+frontend/.env
+backend/.env
 .env.local
+frontend/.env.local
+backend/.env.local
 .env.*.local

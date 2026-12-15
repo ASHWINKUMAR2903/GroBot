@@ -6,6 +6,7 @@ import {
   awsSessionLogin,
   awsSessionLogout,
   fetchMongoBootstrap,
+  fetchWorkflowConfig,
   saveMongoReview,
   createMongoTicket,
   updateMongoTicket,
@@ -194,6 +195,21 @@ export function GrobotProvider({ children }) {
   const [reviewOverrides, setReviewOverrides] = useState(() => loadJson(REVIEW_STORAGE_KEY, {}));
   const [ticketOverrides, setTicketOverrides] = useState(() => loadJson(TICKET_STORAGE_KEY, {}));
 
+  const [workflowConfig, setWorkflowConfig] = useState({
+    users: {
+      adminName: 'Shubham Negi',
+      defaultShopId: 'SHOP-001',
+      defaultShopkeeperName: 'Ramesh Nair',
+      defaultTechnicianName: 'Karthik Rao (Tech-01)',
+    },
+    maintenance: {
+      autoBlockObservations: true,
+      defaultSeverity: 'High',
+      requireAllChecks: true,
+      cooldownSeconds: 120,
+    },
+  });
+
   const [cloudState, setCloudState] = useState({
     loading: true,
     hasLoadedOnce: false,
@@ -229,7 +245,7 @@ export function GrobotProvider({ children }) {
     async ({ shopId = null, days = 'all', forceRefresh = false } = {}) => {
       setCloudState((prev) => ({ ...prev, loading: true, error: null, days }));
       try {
-        const [awsBundle, mongoBoot] = await Promise.all([
+        const [awsBundle, mongoBoot, cfgRes] = await Promise.all([
           fetchAllCloudData({ shopId, days, forceRefresh }).catch((err) => ({
             shops: [],
             summary: null,
@@ -247,7 +263,13 @@ export function GrobotProvider({ children }) {
             connected: false,
             error: err?.message,
           })),
+          fetchWorkflowConfig().catch(() => null),
         ]);
+
+        const activeConfig = cfgRes?.ok ? cfgRes : workflowConfig;
+        if (cfgRes?.ok) {
+          setWorkflowConfig(cfgRes);
+        }
 
         const mongoConnected = Boolean(mongoBoot?.ok && mongoBoot?.connected);
         const hasAwsData =
@@ -317,6 +339,7 @@ export function GrobotProvider({ children }) {
 
         const mappedFaults = bundle.faults.map((f) => {
           const base = mapCloudFaultToTicket(f, tempShops);
+          base.assigned_to = activeConfig?.users?.defaultTechnicianName || base.assigned_to;
           const dbTicket = mongoTickets.find((mt) => mt.ticket_id === base.ticket_id);
           const ov = ticketOverrides[base.ticket_id];
           return dbTicket ? { ...base, ...dbTicket } : ov ? { ...base, ...ov } : base;
@@ -606,6 +629,11 @@ export function GrobotProvider({ children }) {
   const createFaultTicket = ({ shop_id, device_id, component, severity, title, description }) => {
     const shopObj = shops.find((s) => s.shop_id === shop_id);
     const unitMeta = STORE_MONITORING_UNITS.find((u) => u.id === device_id);
+    const shouldBlock =
+      workflowConfig?.maintenance?.autoBlockObservations !== false &&
+      ((severity || workflowConfig?.maintenance?.defaultSeverity) === 'Critical' ||
+        (severity || workflowConfig?.maintenance?.defaultSeverity) === 'High');
+
     const newTicket = {
       ticket_id: `TKT-LOCAL-${Math.floor(100 + Math.random() * 899)}`,
       shop_id,
@@ -615,13 +643,13 @@ export function GrobotProvider({ children }) {
       formal_area: unitMeta?.area || 'Store Floor',
       component,
       pin_interface: 'Store Service Request',
-      severity,
+      severity: severity || workflowConfig?.maintenance?.defaultSeverity || 'High',
       status: 'Open',
       title,
       description,
       reported_at: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
-      assigned_to: 'Karthik Rao (Tech-01)',
-      blocks_observations: severity === 'Critical' || severity === 'High',
+      assigned_to: workflowConfig?.users?.defaultTechnicianName || 'Karthik Rao (Tech-01)',
+      blocks_observations: shouldBlock,
       diagnostics: [
         { id: 'd1', label: `Inspect ${device_id} wiring & power`, passed: false },
         { id: 'd2', label: `Run live ${device_id} test check`, passed: false },
@@ -677,6 +705,7 @@ export function GrobotProvider({ children }) {
       value={{
         user,
         cloudState,
+        workflowConfig,
         syncCloudData,
         ensureEventImage,
         preloadShopImages,

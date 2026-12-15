@@ -30,11 +30,11 @@ const ROLE_CARDS = [
 ];
 
 export default function LoginView() {
-  const { login, loginWithAwsCredentials, shops, tickets, cloudState } = useGrobot();
+  const { login, loginWithAwsCredentials, shops, tickets, cloudState, workflowConfig } = useGrobot();
   const [authMode, setAuthMode] = useState('cloud');
   const [selectedRole, setSelectedRole] = useState('shopkeeper');
-  const [selectedShop, setSelectedShop] = useState('SHOP-001');
-  const [userName, setUserName] = useState('Ramesh Nair');
+  const [selectedShop, setSelectedShop] = useState(workflowConfig?.users?.defaultShopId || 'SHOP-001');
+  const [userName, setUserName] = useState(workflowConfig?.users?.defaultShopkeeperName || 'Ramesh Nair');
 
   const [awsUser, setAwsUser] = useState('');
   const [awsPass, setAwsPass] = useState('');
@@ -48,7 +48,11 @@ export default function LoginView() {
     setSelectedRole(role.id);
     if (role.id === 'shopkeeper') {
       const shop = shops.find((s) => s.shop_id === selectedShop);
-      setUserName(shop?.owner || role.defaultName);
+      setUserName(shop?.owner || workflowConfig?.users?.defaultShopkeeperName || role.defaultName);
+    } else if (role.id === 'admin') {
+      setUserName(workflowConfig?.users?.adminName || role.defaultName);
+    } else if (role.id === 'technician') {
+      setUserName(workflowConfig?.users?.defaultTechnicianName || role.defaultName);
     } else {
       setUserName(role.defaultName);
     }

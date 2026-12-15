@@ -27,6 +27,7 @@ export default function TechnicianPortal() {
     toggleTicketDiagnostic,
     updateTicketStatus,
     cloudState,
+    workflowConfig,
     syncCloudData,
   } = useGrobot();
   const [activeTab, setActiveTab] = useState('tickets');
@@ -46,8 +47,9 @@ export default function TechnicianPortal() {
   const selectedTicket =
     tickets.find((t) => t.ticket_id === selectedTicketId) || displayedTickets[0] || tickets[0];
 
+  const requireAllChecks = workflowConfig?.maintenance?.requireAllChecks !== false;
   const allDiagsPassed = selectedTicket
-    ? selectedTicket.diagnostics.every((d) => d.passed)
+    ? !requireAllChecks || selectedTicket.diagnostics.every((d) => d.passed)
     : false;
 
   const navItems = [

@@ -1,4 +1,5 @@
 import {
+  handleGetConfig,
   handleDbHealth,
   handleGetState,
   handleBootstrapFromMongo,
@@ -35,6 +36,12 @@ export default async function handler(req, res) {
     const urlObj = new URL(req.url || '/', 'http://localhost');
     const subPath = (urlObj.searchParams.get('__path') || '').replace(/^\/+/, '');
     const method = (req.method || 'GET').toUpperCase();
+
+    if (method === 'GET' && subPath === 'config') {
+      const out = handleGetConfig();
+      res.status(out.status).json(out.body);
+      return;
+    }
 
     if (method === 'GET' && subPath === 'health') {
       const out = await handleDbHealth();

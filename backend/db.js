@@ -36,6 +36,7 @@ export async function getDb() {
     indexesEnsured = true;
     await Promise.all([
       db.collection('shops').createIndex({ shop_id: 1 }, { unique: true }),
+      db.collection('users').createIndex({ username: 1 }, { unique: true }),
       db.collection('event_reviews').createIndex({ event_id: 1 }, { unique: true }),
       db.collection('fault_tickets').createIndex({ ticket_id: 1 }, { unique: true }),
       db.collection('pest_events').createIndex({ event_id: 1 }, { unique: true }),
@@ -51,6 +52,46 @@ export async function getDb() {
         .collection('shops')
         .insertMany(DEFAULT_SHOPS.map((s) => ({ ...s, updated_at: new Date().toISOString() })))
         .catch(() => {});
+    }
+
+    // Seed default role users from .env if empty
+    const userCount = await db.collection('users').countDocuments();
+    if (userCount === 0) {
+      const now = new Date().toISOString();
+      const seedUsers = [
+        {
+          username: process.env.ADMIN_USERNAME || 'admin',
+          name: process.env.ADMIN_NAME || 'Shubham Negi',
+          email: process.env.ADMIN_EMAIL || 'admin@grobot.retail',
+          role: 'admin',
+          shop_id: null,
+          updated_at: now,
+        },
+        {
+          username: 'tech01',
+          name: process.env.DEFAULT_TECHNICIAN_NAME || 'Karthik Rao (Tech-01)',
+          email: process.env.DEFAULT_TECHNICIAN_EMAIL || 'tech01@grobot.retail',
+          phone: process.env.DEFAULT_TECHNICIAN_PHONE || '',
+          role: 'technician',
+          shop_id: null,
+          updated_at: now,
+        },
+        ...DEFAULT_SHOPS.map((s) => ({
+          username: s.shop_id.toLowerCase(),
+          name:
+            s.shop_id === (process.env.DEFAULT_SHOP_ID || 'SHOP-001')
+              ? process.env.DEFAULT_SHOPKEEPER_NAME || s.owner
+              : s.owner,
+          email:
+            s.shop_id === (process.env.DEFAULT_SHOP_ID || 'SHOP-001')
+              ? process.env.DEFAULT_SHOPKEEPER_EMAIL || `${s.shop_id.toLowerCase()}@grobot.retail`
+              : `${s.shop_id.toLowerCase()}@grobot.retail`,
+          role: 'shopkeeper',
+          shop_id: s.shop_id,
+          updated_at: now,
+        })),
+      ];
+      await db.collection('users').insertMany(seedUsers).catch(() => {});
     }
   }
 

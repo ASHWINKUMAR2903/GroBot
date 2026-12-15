@@ -3,6 +3,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import express from 'express';
 import {
+  handleGetConfig,
   handleDbHealth,
   handleGetState,
   handleBootstrapFromMongo,
@@ -13,8 +14,10 @@ import {
 } from './dbHandlers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-dotenv.config({ path: path.resolve(__dirname, '../.env.local') });
+dotenv.config({ path: path.resolve(__dirname, '.env') });
 dotenv.config({ path: path.resolve(__dirname, '.env.local') });
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
+dotenv.config({ path: path.resolve(__dirname, '../.env.local') });
 dotenv.config();
 
 const DEFAULT_AWS_BASE = 'https://xtcr07t17c.execute-api.ap-southeast-2.amazonaws.com';
@@ -51,6 +54,11 @@ app.get('/health', async (_req, res) => {
 
 // --- MongoDB Routes (both /api/db/* and /db-api/* aliases supported) ---
 const dbRouter = express.Router();
+
+dbRouter.get('/config', (_req, res) => {
+  const out = handleGetConfig();
+  res.status(out.status).json(out.body);
+});
 
 dbRouter.get('/health', async (_req, res) => {
   const out = await handleDbHealth();
