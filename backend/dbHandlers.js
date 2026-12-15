@@ -1,0 +1,290 @@
+import { getDb } from './db.js';
+
+export async function handleDbHealth() {
+  try {
+    const db = await getDb();
+    await db.command({ ping: 1 });
+    const [shops, reviews, tickets, events] = await Promise.all([
+      db.collection('shops').countDocuments(),
+      db.collection('event_reviews').countDocuments(),
+      db.collection('fault_tickets').countDocuments(),
+      db.collection('pest_events').countDocuments(),
+    ]);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        connected: true,
+        database: db.databaseName,
+        collections: { shops, event_reviews: reviews, fault_tickets: tickets, pest_events: events },
+      },
+    };
+  } catch (err) {
+    return {
+      status: 503,
+      body: { ok: false, connected: false, error: err?.message || 'MongoDB unavailable' },
+    };
+  }
+}
+
+export async function handleGetState(shopId) {
+  try {
+    const db = await getDb();
+    const reviewQuery = shopId ? { shop_id: shopId } : {};
+    const ticketQuery = shopId ? { shop_id: shopId } : {};
+
+    const [shops, reviews, tickets] = await Promise.all([
+      db.collection('shops').find({}, { projection: { _id: 0 } }).sort({ shop_id: 1 }).toArray(),
+      db.collection('event_reviews').find(reviewQuery, { projection: { _id: 0 } }).toArray(),
+      db
+        .collection('fault_tickets')
+        .find(ticketQuery, { projection: { _id: 0 } })
+        .sort({ updated_at: -1 })
+        .toArray(),
+    ]);
+
+    return {
+      status: 200,
+      body: { ok: true, connected: true, shops, reviews, tickets },
+    };
+  } catch (err) {
+    return {
+      status: 503,
+      body: { ok: false, connected: false, error: err?.message || 'MongoDB unavailable' },
+    };
+  }
+}
+
+/**
+ * Serves full dashboard data directly from MongoDB when AWS is unreachable or as primary DB fallback.
+ */
+export async function handleBootstrapFromMongo(shopId) {
+  try {
+    const db = await getDb();
+    const eventFilter = shopId ? { shop_id: shopId } : {};
+    const [shops, allEvents, reviews, tickets] = await Promise.all([
+      db.collection('shops').find({}, { projection: { _id: 0 } }).sort({ shop_id: 1 }).toArray(),
+      db.collection('pest_events').find({}, { projection: { _id: 0 } }).sort({ observed_at: -1 }).toArray(),
+      db.collection('event_reviews').find({}, { projection: { _id: 0 } }).toArray(),
+      db.collection('fault_tickets').find({}, { projection: { _id: 0 } }).sort({ updated_at: -1 }).toArray(),
+    ]);
+
+    const scopedEvents = shopId ? allEvents.filter((e) => e.shop_id === shopId) : allEvents;
+
+    const byShop = {};
+    shops.forEach((s) => {
+      byShop[s.shop_id] = 0;
+    });
+    allEvents.forEach((ev) => {
+      if (ev.status === 'PEST_DETECTED' && ev.shop_id) {
+        byShop[ev.shop_id] = (byShop[ev.shop_id] || 0) + 1;
+      }
+    });
+
+    const buildDiagnostics = (list) => {
+      const byPest = {};
+      const dailyMap = new Map();
+      let confirmed = 0;
+
+      list.forEach((ev) => {
+        if (ev.status !== 'PEST_DETECTED') return;
+        confirmed += 1;
+        const p = ev.pest_type || 'OTHER';
+        byPest[p] = (byPest[p] || 0) + 1;
+        if (ev.observed_at) {
+          const day = String(ev.observed_at).slice(0, 10);
+          dailyMap.set(day, (dailyMap.get(day) || 0) + 1);
+        }
+      });
+
+      const daily_confirmed = Array.from(dailyMap.entries())
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([date, count]) => ({ date, count }));
+
+      return { confirmed_events: confirmed, by_pest: byPest, daily_confirmed };
+    };
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        connected: true,
+        shops: shops.map((s) => s.shop_id),
+        shopDetails: shops,
+        summary: {
+          confirmed_events: allEvents.filter((e) => e.status === 'PEST_DETECTED').length,
+          by_shop: byShop,
+        },
+        globalDiagnostics: buildDiagnostics(allEvents),
+        shopDiagnostics: buildDiagnostics(scopedEvents),
+        events: scopedEvents,
+        reviews,
+        tickets,
+      },
+    };
+  } catch (err) {
+    return {
+      status: 503,
+      body: { ok: false, connected: false, error: err?.message || 'MongoDB unavailable' },
+    };
+  }
+}
+
+export async function handleSaveReview(payload) {
+  const { event_id, shop_id, review_status, updated_by } = payload || {};
+  if (!event_id || !review_status) {
+    return { status: 400, body: { ok: false, error: 'event_id and review_status are required' } };
+  }
+  try {
+    const db = await getDb();
+    const doc = {
+      event_id,
+      shop_id: shop_id || null,
+      review_status,
+      updated_by: updated_by || 'shopkeeper',
+      updated_at: new Date().toISOString(),
+    };
+    await db
+      .collection('event_reviews')
+      .updateOne({ event_id }, { $set: doc }, { upsert: true });
+    return { status: 200, body: { ok: true, review: doc } };
+  } catch (err) {
+    return { status: 503, body: { ok: false, error: err?.message || 'Failed to save review' } };
+  }
+}
+
+export async function handleCreateTicket(payload) {
+  const {
+    ticket_id,
+    shop_id,
+    shop_name,
+    device_id,
+    formal_unit_name,
+    formal_area,
+    component,
+    pin_interface,
+    severity,
+    status,
+    title,
+    description,
+    diagnostics,
+    notes,
+    blocks_observations,
+  } = payload || {};
+
+  if (!shop_id || !device_id || !title) {
+    return { status: 400, body: { ok: false, error: 'shop_id, device_id and title are required' } };
+  }
+
+  try {
+    const db = await getDb();
+    const now = new Date().toISOString();
+    const doc = {
+      ticket_id: ticket_id || `TKT-MDB-${Date.now()}`,
+      shop_id,
+      shop_name: shop_name || shop_id,
+      device_id,
+      formal_unit_name: formal_unit_name || 'Store Monitoring Unit',
+      formal_area: formal_area || 'Store Floor',
+      component: component || device_id,
+      pin_interface: pin_interface || 'Store Service Request',
+      severity: severity || 'High',
+      status: status || 'Open',
+      title,
+      description: description || '',
+      reported_at: now,
+      updated_at: now,
+      assigned_to: 'Karthik Rao (Tech-01)',
+      blocks_observations: Boolean(blocks_observations),
+      diagnostics: Array.isArray(diagnostics) ? diagnostics : [],
+      notes: notes || '',
+    };
+
+    await db
+      .collection('fault_tickets')
+      .updateOne({ ticket_id: doc.ticket_id }, { $set: doc }, { upsert: true });
+
+    return { status: 201, body: { ok: true, ticket: doc } };
+  } catch (err) {
+    return { status: 503, body: { ok: false, error: err?.message || 'Failed to create ticket' } };
+  }
+}
+
+export async function handleUpdateTicket(ticketId, payload) {
+  if (!ticketId) {
+    return { status: 400, body: { ok: false, error: 'ticketId is required' } };
+  }
+  try {
+    const db = await getDb();
+    const allowed = {};
+    if (payload.status !== undefined) allowed.status = payload.status;
+    if (payload.diagnostics !== undefined) allowed.diagnostics = payload.diagnostics;
+    if (payload.notes !== undefined) allowed.notes = payload.notes;
+    if (payload.blocks_observations !== undefined) {
+      allowed.blocks_observations = Boolean(payload.blocks_observations);
+    }
+    allowed.updated_at = new Date().toISOString();
+
+    await db
+      .collection('fault_tickets')
+      .updateOne(
+        { ticket_id: ticketId },
+        {
+          $set: allowed,
+          $setOnInsert: {
+            ticket_id: ticketId,
+            shop_id: payload.shop_id || 'SHOP-001',
+            device_id: payload.device_id || 'PIR-01',
+            title: payload.title || ticketId,
+            severity: payload.severity || 'High',
+            created_at: new Date().toISOString(),
+          },
+        },
+        { upsert: true }
+      );
+
+    const updated = await db
+      .collection('fault_tickets')
+      .findOne({ ticket_id: ticketId }, { projection: { _id: 0 } });
+    return { status: 200, body: { ok: true, ticket: updated } };
+  } catch (err) {
+    return { status: 503, body: { ok: false, error: err?.message || 'Failed to update ticket' } };
+  }
+}
+
+export async function handleSyncAwsEvents(payload) {
+  const { events = [], faults = [] } = payload || {};
+  try {
+    const db = await getDb();
+    const now = new Date().toISOString();
+
+    if (Array.isArray(events) && events.length > 0) {
+      const ops = events.slice(0, 500).map((ev) => ({
+        updateOne: {
+          filter: { event_id: ev.event_id },
+          update: { $set: { ...ev, synced_at: now } },
+          upsert: true,
+        },
+      }));
+      await db.collection('pest_events').bulkWrite(ops, { ordered: false });
+    }
+
+    if (Array.isArray(faults) && faults.length > 0) {
+      const fOps = faults.map((f) => ({
+        updateOne: {
+          filter: { ticket_id: f.ticket_id },
+          update: { $setOnInsert: { ...f, synced_at: now } },
+          upsert: true,
+        },
+      }));
+      await db.collection('fault_tickets').bulkWrite(fOps, { ordered: false });
+    }
+
+    return {
+      status: 200,
+      body: { ok: true, syncedEvents: events.length, syncedFaults: faults.length },
+    };
+  } catch (err) {
+    return { status: 503, body: { ok: false, error: err?.message || 'Sync failed' } };
+  }
+}

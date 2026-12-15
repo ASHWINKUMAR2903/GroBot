@@ -96,7 +96,13 @@ export default function AdminPortal() {
 
   const dailyTimeline = useMemo(() => {
     const raw = cloudState.globalDiagnostics?.daily_confirmed || [];
-    return raw.map((d) => ({ date: d.date?.slice(5) || d.date, count: d.count }));
+    return raw.map((d) => {
+      const dt = new Date(`${d.date}T00:00:00`);
+      const label = Number.isNaN(dt.getTime())
+        ? d.date
+        : dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+      return { date: label, count: d.count };
+    });
   }, [cloudState.globalDiagnostics]);
 
   const filteredEvents = events.filter((ev) =>
@@ -199,18 +205,18 @@ export default function AdminPortal() {
                 <div>
                   <div className="card-title">Confirmed Detections by Shop (Live DB)</div>
                   <div className="card-desc">
-                    Total {totalConfirmed} across {shops.length} shops (/api/summary)
+                    Total {totalConfirmed} across {shops.length} shops
                   </div>
                 </div>
               </div>
               <div style={{ width: '100%', height: 270 }}>
                 <ResponsiveContainer>
-                  <BarChart data={shopBarData}>
+                  <BarChart data={shopBarData} margin={{ top: 8, right: 12, left: 6, bottom: 20 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e5ece8" />
-                    <XAxis dataKey="shop" tick={{ fontSize: 11 }} />
-                    <YAxis />
+                    <XAxis dataKey="shop" tick={{ fontSize: 12 }} label={{ value: 'Shops', position: 'insideBottom', offset: -12, fontSize: 12.5, fontWeight: 600, fill: '#334155' }} />
+                    <YAxis label={{ value: 'Number of Pest Sightings', angle: -90, position: 'insideLeft', fontSize: 12.5, fontWeight: 600, fill: '#334155' }} />
                     <Tooltip />
-                    <Legend />
+                    <Legend verticalAlign="top" height={30} />
                     <Bar dataKey="patrol" stackId="a" name="Camera Patrol" fill="#2c7e5e" />
                     <Bar dataKey="pir" stackId="a" name="Area-Triggered" fill="#0f4630" radius={[4, 4, 0, 0]} />
                   </BarChart>
@@ -221,7 +227,7 @@ export default function AdminPortal() {
             <div className="card">
               <div className="card-header">
                 <div>
-                  <div className="card-title">Species Breakdown (/api/diagnostics)</div>
+                  <div className="card-title">Pest Species Breakdown</div>
                   <div className="card-desc">
                     {speciesChartData.map((s) => `${s.name}: ${s.total}`).join(' · ')}
                   </div>
@@ -229,12 +235,12 @@ export default function AdminPortal() {
               </div>
               <div style={{ width: '100%', height: 270 }}>
                 <ResponsiveContainer>
-                  <BarChart data={speciesChartData}>
+                  <BarChart data={speciesChartData} margin={{ top: 8, right: 12, left: 6, bottom: 20 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e5ece8" />
-                    <XAxis dataKey="name" tick={{ fontSize: 12 }} />
-                    <YAxis />
+                    <XAxis dataKey="name" tick={{ fontSize: 12 }} label={{ value: 'Pest Type', position: 'insideBottom', offset: -12, fontSize: 12.5, fontWeight: 600, fill: '#334155' }} />
+                    <YAxis label={{ value: 'Number of Pest Sightings', angle: -90, position: 'insideLeft', fontSize: 12.5, fontWeight: 600, fill: '#334155' }} />
                     <Tooltip />
-                    <Legend />
+                    <Legend verticalAlign="top" height={30} />
                     <Bar dataKey="camera" name="Camera Patrol" fill="#3ca078" />
                     <Bar dataKey="pir" name="Area-Triggered" fill="#114b33" />
                   </BarChart>
@@ -248,15 +254,15 @@ export default function AdminPortal() {
               <div className="card-header">
                 <div>
                   <div className="card-title">Daily Confirmed Events Across All Shops</div>
-                  <div className="card-desc">Live time-series from /api/diagnostics</div>
+                  <div className="card-desc">Multi-store daily sighting trend (IST)</div>
                 </div>
               </div>
-              <div style={{ width: '100%', height: 220 }}>
+              <div style={{ width: '100%', height: 240 }}>
                 <ResponsiveContainer>
-                  <LineChart data={dailyTimeline}>
+                  <LineChart data={dailyTimeline} margin={{ top: 8, right: 14, left: 6, bottom: 20 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e5ece8" />
-                    <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                    <YAxis />
+                    <XAxis dataKey="date" tick={{ fontSize: 12 }} label={{ value: 'Time Period', position: 'insideBottom', offset: -12, fontSize: 12.5, fontWeight: 600, fill: '#334155' }} />
+                    <YAxis label={{ value: 'Number of Pest Sightings', angle: -90, position: 'insideLeft', fontSize: 12.5, fontWeight: 600, fill: '#334155' }} />
                     <Tooltip />
                     <Line type="monotone" dataKey="count" name="Confirmed Events" stroke="#0f4630" strokeWidth={2.5} dot={{ r: 2.5 }} />
                   </LineChart>
@@ -307,7 +313,7 @@ export default function AdminPortal() {
             <div>
               <div className="card-title">Registered Grocery Stores &amp; Hardware Status</div>
               <div className="card-desc">
-                Live shop totals from /api/summary &amp; unit status from /api/device-health
+                Live shop totals &amp; equipment health status
               </div>
             </div>
           </div>
@@ -605,7 +611,7 @@ export default function AdminPortal() {
           <div className="card">
             <div className="card-header">
               <div>
-                <div className="card-title">Live Fault Tickets (/api/faults)</div>
+                <div className="card-title">Live Fault Tickets</div>
                 <div className="card-desc">Active maintenance items from DynamoDB</div>
               </div>
             </div>

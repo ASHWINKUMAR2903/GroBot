@@ -11,48 +11,54 @@ export const PEST_META = {
   LIZARD: { label: 'Lizard', emoji: '🦎', color: '#0284c7', bg: '#f0f9ff' },
   SNAKE: { label: 'Snake', emoji: '🐍', color: '#7c3aed', bg: '#f5f3ff' },
   CAT: { label: 'Cat', emoji: '🐈', color: '#0f766e', bg: '#f0fdfa' },
+  OTHER: { label: 'Other', emoji: '🐾', color: '#475569', bg: '#f1f5f9' },
 };
 
-// Formal, non-technical descriptions for Shopkeepers
+export const CONFIGURED_STORE_AREAS = [
+  'Dairy Section',
+  'Grocery Section',
+  'Storage Room',
+  'Back Entrance',
+];
+
 export const STORE_MONITORING_UNITS = [
   {
-    unitLabel: 'Area Unit 1',
+    unitLabel: 'Unit 1',
     id: 'PIR-01',
+    area: 'Dairy Section',
     location: 'Dairy Section – Corner',
-    formalName: 'Dairy Area Detector',
-    description: 'Watches for pest activity near refrigerators and milk crates.',
+    formalName: 'Dairy Section Detector',
   },
   {
-    unitLabel: 'Area Unit 2',
+    unitLabel: 'Unit 2',
     id: 'PIR-02',
+    area: 'Grocery Section',
     location: 'Grocery Section – Bottom Shelf',
-    formalName: 'Grocery Shelf Detector',
-    description: 'Watches for pest activity along lower grocery shelves.',
+    formalName: 'Grocery Section Detector',
   },
   {
-    unitLabel: 'Area Unit 3',
+    unitLabel: 'Unit 3',
     id: 'PIR-03',
+    area: 'Storage Room',
     location: 'Storage Room – Rear Corner',
     formalName: 'Storage Room Detector',
-    description: 'Watches for pest activity near stored grains and stock rooms.',
   },
   {
-    unitLabel: 'Area Unit 4',
+    unitLabel: 'Unit 4',
     id: 'PIR-04',
+    area: 'Back Entrance',
     location: 'Back Entrance – Drain Area',
     formalName: 'Back Entrance Detector',
-    description: 'Watches for pest activity near back doors and drain entry points.',
   },
   {
-    unitLabel: 'Central Unit 5',
+    unitLabel: 'Unit 5',
     id: 'CAM-01',
+    area: 'Overhead Store Rail',
     location: 'Overhead Store Rail',
-    formalName: 'Overhead Store Camera',
-    description: 'Moves smoothly overhead and captures clear photographs when pest activity is detected.',
+    formalName: 'Overhead Camera',
   },
 ];
 
-// Metadata directory for SHOP-001 through SHOP-008 (live counts & health always come from AWS DB)
 export const SHOP_DIRECTORY = [
   { shop_id: 'SHOP-001', name: 'Lakshmi Kirana & General Store', owner: 'Ramesh Nair', area: 'Indiranagar Cluster' },
   { shop_id: 'SHOP-002', name: 'Annapurna Provision Mart', owner: 'Suresh Gupta', area: 'Koramangala Cluster' },

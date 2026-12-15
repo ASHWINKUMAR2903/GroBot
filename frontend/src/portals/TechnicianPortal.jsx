@@ -78,7 +78,7 @@ export default function TechnicianPortal() {
       activeTab={activeTab}
       onTabChange={setActiveTab}
       title="Technician Maintenance & Fault Portal"
-      subtitle="Live cloud fault tickets (/api/faults) & device health (/api/device-health)"
+      subtitle="Cloud fault tickets & equipment health diagnostics"
       topbarRight={topbarRight}
     >
       {activeTab === 'tickets' && (
@@ -92,7 +92,7 @@ export default function TechnicianPortal() {
                 </div>
               </div>
               <div className="kpi-value">{activeTickets.length}</div>
-              <div className="kpi-foot">From AWS /api/faults</div>
+              <div className="kpi-foot">Active maintenance queue</div>
             </div>
 
             <div className="kpi-card">
@@ -116,7 +116,7 @@ export default function TechnicianPortal() {
                 </div>
               </div>
               <div className="kpi-value">{cloudState.deviceHealth?.length || 0}</div>
-              <div className="kpi-foot">Reported via /api/device-health</div>
+              <div className="kpi-foot">Flagged by health telemetry</div>
             </div>
 
             <div className="kpi-card">
@@ -349,7 +349,7 @@ export default function TechnicianPortal() {
         <div className="card">
           <div className="card-header">
             <div>
-              <div className="card-title">Live Cloud Device Health (/api/device-health)</div>
+              <div className="card-title">Live Cloud Device Health</div>
               <div className="card-desc">Devices flagged with attention or fault conditions</div>
             </div>
           </div>

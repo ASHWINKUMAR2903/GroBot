@@ -207,7 +207,7 @@ export default function LoginView() {
                   >
                     {shops.map((s) => (
                       <option key={s.shop_id} value={s.shop_id}>
-                        {s.shop_id} — {s.name} ({s.confirmedTotal} records)
+                        {s.name} ({s.confirmedTotal} sightings)
                       </option>
                     ))}
                   </select>

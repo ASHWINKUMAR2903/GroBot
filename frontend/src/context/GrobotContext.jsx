@@ -5,10 +5,15 @@ import {
   fetchShopImages,
   awsSessionLogin,
   awsSessionLogout,
+  fetchMongoBootstrap,
+  saveMongoReview,
+  createMongoTicket,
+  updateMongoTicket,
+  syncMongoAwsSnapshot,
 } from '../services/grobotApi';
 
-const REVIEW_STORAGE_KEY = 'grobot_local_reviews_v2';
-const TICKET_STORAGE_KEY = 'grobot_local_ticket_overrides_v2';
+const REVIEW_STORAGE_KEY = 'grobot_local_reviews_v3';
+const TICKET_STORAGE_KEY = 'grobot_local_ticket_overrides_v3';
 
 const GrobotContext = createContext(null);
 
@@ -21,36 +26,103 @@ function loadJson(key, fallback) {
   }
 }
 
-function buildDeviceListForShop(shopId, healthItems, faultItems) {
+export function normalizeReviewStatus(status) {
+  const s = String(status || '').trim();
+  if (s === 'Seen' || s === 'Acknowledged' || s === 'To Check') return 'To Check';
+  if (s === 'Resolved' || s === 'Checked') return 'Checked';
+  if (s === 'False Alert' || s === 'False Notice' || s === 'Incorrect Detection') {
+    return 'Incorrect Detection';
+  }
+  return 'New';
+}
+
+export function normalizeAreaName(rawLocation, pirDeviceId) {
+  const loc = String(rawLocation || '').trim();
+  const lower = loc.toLowerCase();
+
+  if (lower.includes('camera_patrol') || lower === 'general store aisle') {
+    return 'camera_patrol';
+  }
+  if (lower.includes('dairy') || pirDeviceId === 'PIR-01') return 'Dairy Section';
+  if (lower.includes('grocery') || lower.includes('bottom shelf') || pirDeviceId === 'PIR-02') {
+    return 'Grocery Section';
+  }
+  if (lower.includes('storage') || lower.includes('grain') || lower.includes('rice') || pirDeviceId === 'PIR-03') {
+    return 'Storage Room';
+  }
+  if (lower.includes('back') || lower.includes('drain') || lower.includes('entrance') || pirDeviceId === 'PIR-04') {
+    return 'Back Entrance';
+  }
+  if (!loc) return 'camera_patrol';
+  return loc.split(' – ')[0].split(' - ')[0].trim();
+}
+
+function mapTicketStatusToEquipmentCondition(ticketStatus) {
+  if (ticketStatus === 'Investigating') return 'Technician Assigned';
+  if (ticketStatus === 'Repairing') return 'Under Maintenance';
+  if (ticketStatus === 'Resolved & Verified') return 'Working';
+  return 'Needs Repair';
+}
+
+function buildDeviceListForShop(shopId, healthItems, mergedTickets, hasCloudData) {
   return STORE_MONITORING_UNITS.map((unit) => {
     const h = healthItems.find((x) => x.shop_id === shopId && x.device_id === unit.id);
-    const openFault = faultItems.find(
-      (f) => f.shop_id === shopId && f.device_id === unit.id && String(f.status).toUpperCase() !== 'RESOLVED'
+    const activeTicket = mergedTickets.find(
+      (t) =>
+        t.shop_id === shopId &&
+        t.device_id === unit.id &&
+        t.status !== 'Resolved & Verified'
     );
+
+    if (activeTicket) {
+      return {
+        id: unit.id,
+        type: unit.formalName,
+        area: unit.area,
+        pin: unit.location,
+        status: mapTicketStatusToEquipmentCondition(activeTicket.status),
+        lastCheck: activeTicket.reported_at || 'Recent',
+        faultTitle: activeTicket.title,
+        ticketStatus: activeTicket.status,
+      };
+    }
+
     if (h) {
+      const isFault = h.reported_condition === 'FAULT' || h.status === 'attention';
       return {
         id: unit.id,
         type: unit.formalName,
+        area: unit.area,
         pin: unit.location,
-        status: h.reported_condition === 'FAULT' || h.status === 'attention' ? 'Fault' : 'Healthy',
-        lastCheck: h.last_seen ? new Date(h.last_seen).toLocaleString('en-IN') : 'Online',
+        status: isFault ? 'Needs Repair' : 'Working',
+        lastCheck: h.last_seen ? new Date(h.last_seen).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'Recent',
+        faultTitle: isFault ? 'Attention needed' : null,
+        ticketStatus: null,
       };
     }
-    if (openFault) {
+
+    if (!hasCloudData) {
       return {
         id: unit.id,
         type: unit.formalName,
+        area: unit.area,
         pin: unit.location,
-        status: 'Fault',
-        lastCheck: openFault.last_seen || 'Service requested',
+        status: 'Status Unavailable',
+        lastCheck: 'Unavailable',
+        faultTitle: null,
+        ticketStatus: null,
       };
     }
+
     return {
       id: unit.id,
       type: unit.formalName,
+      area: unit.area,
       pin: unit.location,
-      status: 'Healthy',
-      lastCheck: 'Working properly',
+      status: 'Working',
+      lastCheck: 'Active',
+      faultTitle: null,
+      ticketStatus: null,
     };
   });
 }
@@ -75,17 +147,21 @@ function mapCloudFaultToTicket(f, shops) {
     shop_id: f.shop_id,
     shop_name: shopObj?.name || f.shop_id,
     device_id: f.device_id || 'UNKNOWN',
-    formal_unit_name: unitMeta?.formalName || 'Store Monitoring Unit',
-    formal_area: unitMeta?.location || 'Store Floor',
+    formal_unit_name: unitMeta?.formalName || 'Store Detector',
+    formal_area: unitMeta?.area || 'Store Floor',
     component: `${f.device_type || 'Unit'} (${f.device_id})`,
     pin_interface: f.device_type === 'PIR' ? 'Area Motion Detector (ESP32)' : 'Central Pi 5 Unit',
     severity,
     status: normStatus,
     fault_code: f.fault_code || 'DEVICE_FAULT',
     occurrence_count: f.occurrence_count || 1,
-    title: `${f.device_id} ${f.fault_code ? f.fault_code.replace(/_/g, ' ') : 'Hardware Fault'} (${f.occurrence_count || 1}x)`,
-    description: `Telemetry reported ${f.fault_code || 'fault'} on ${f.device_id} at ${f.shop_id}. First seen: ${f.first_seen || 'N/A'}.`,
-    reported_at: f.last_seen ? new Date(f.last_seen).toLocaleString('en-IN') : 'Live AWS',
+    first_seen: f.first_seen || null,
+    title: `${unitMeta?.formalName || f.device_id} reading issue`,
+    technical_title: `${f.device_id} ${f.fault_code ? f.fault_code.replace(/_/g, ' ') : 'Hardware Fault'} (${f.occurrence_count || 1}x)`,
+    description: `Irregular readings detected in ${unitMeta?.area || f.shop_id}.`,
+    reported_at: f.last_seen
+      ? new Date(f.last_seen).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
+      : 'Recent',
     assigned_to: 'Karthik Rao (Tech-01)',
     blocks_observations: normStatus !== 'Resolved & Verified',
     diagnostics: [
@@ -107,8 +183,8 @@ export function GrobotProvider({ children }) {
       confirmedTotal: 0,
       pirCount: 0,
       patrolCount: 0,
-      lastHeartbeat: 'Syncing...',
-      devices: buildDeviceListForShop(s.shop_id, [], []),
+      lastHeartbeat: 'Loading...',
+      devices: buildDeviceListForShop(s.shop_id, [], [], false),
     }))
   );
   const [events, setEvents] = useState([]);
@@ -119,7 +195,8 @@ export function GrobotProvider({ children }) {
   const [ticketOverrides, setTicketOverrides] = useState(() => loadJson(TICKET_STORAGE_KEY, {}));
 
   const [cloudState, setCloudState] = useState({
-    loading: false,
+    loading: true,
+    hasLoadedOnce: false,
     error: null,
     lastSyncedAt: null,
     days: 'all',
@@ -128,6 +205,8 @@ export function GrobotProvider({ children }) {
     globalDiagnostics: null,
     shopDiagnostics: null,
     deviceHealth: [],
+    mongoConnected: false,
+    mongoError: null,
   });
 
   useEffect(() => {
@@ -150,15 +229,69 @@ export function GrobotProvider({ children }) {
     async ({ shopId = null, days = 'all', forceRefresh = false } = {}) => {
       setCloudState((prev) => ({ ...prev, loading: true, error: null, days }));
       try {
-        const bundle = await fetchAllCloudData({ shopId, days, forceRefresh });
+        const [awsBundle, mongoBoot] = await Promise.all([
+          fetchAllCloudData({ shopId, days, forceRefresh }).catch((err) => ({
+            shops: [],
+            summary: null,
+            globalDiagnostics: null,
+            shopDiagnostics: null,
+            events: [],
+            eventsTotal: 0,
+            images: [],
+            faults: [],
+            deviceHealth: [],
+            warnings: [err?.message || 'Cloud unavailable'],
+          })),
+          fetchMongoBootstrap(shopId).catch((err) => ({
+            ok: false,
+            connected: false,
+            error: err?.message,
+          })),
+        ]);
 
-        const hasAnyRealData =
+        const mongoConnected = Boolean(mongoBoot?.ok && mongoBoot?.connected);
+        const hasAwsData =
+          Boolean(awsBundle.summary) ||
+          Boolean(awsBundle.globalDiagnostics) ||
+          awsBundle.events.length > 0 ||
+          awsBundle.faults.length > 0;
+
+        // If AWS failed/erased on deployed frontend, serve full data directly from MongoDB!
+        const bundle = hasAwsData
+          ? awsBundle
+          : mongoConnected && (mongoBoot.events?.length > 0 || mongoBoot.shops?.length > 0)
+            ? {
+                shops: mongoBoot.shops || [],
+                summary: mongoBoot.summary || null,
+                globalDiagnostics: mongoBoot.globalDiagnostics || null,
+                shopDiagnostics: mongoBoot.shopDiagnostics || null,
+                events: mongoBoot.events || [],
+                eventsTotal: mongoBoot.events?.length || 0,
+                images: [],
+                faults: mongoBoot.tickets || [],
+                deviceHealth: [],
+                warnings: awsBundle.warnings || [],
+              }
+            : awsBundle;
+
+        const mongoRes = mongoBoot;
+        const mongoReviewMap = { ...reviewOverrides };
+        if (mongoConnected && Array.isArray(mongoRes.reviews)) {
+          mongoRes.reviews.forEach((r) => {
+            if (r.event_id && r.review_status) {
+              mongoReviewMap[r.event_id] = normalizeReviewStatus(r.review_status);
+            }
+          });
+        }
+        const mongoTickets = mongoConnected && Array.isArray(mongoRes.tickets) ? mongoRes.tickets : [];
+
+        const hasCloudData =
           Boolean(bundle.summary) ||
           Boolean(bundle.globalDiagnostics) ||
           bundle.events.length > 0 ||
           bundle.faults.length > 0;
 
-        if (!hasAnyRealData && bundle.warnings?.length > 0) {
+        if (!hasCloudData && bundle.warnings?.length > 0) {
           throw new Error(bundle.warnings[0]);
         }
 
@@ -172,62 +305,91 @@ export function GrobotProvider({ children }) {
         const shopIds = bundle.shops.length > 0 ? bundle.shops : SHOP_DIRECTORY.map((s) => s.shop_id);
         const byShop = bundle.summary?.by_shop || {};
 
-        const mergedShops = shopIds.map((sid) => {
+        const tempShops = shopIds.map((sid) => {
           const meta = SHOP_DIRECTORY.find((s) => s.shop_id === sid) || {
             shop_id: sid,
-            name: `GroBot Store ${sid}`,
-            owner: `${sid} Owner`,
+            name: `Store ${sid}`,
+            owner: 'Store Owner',
             area: 'Retail Store',
           };
-          const shopEventsSubset = bundle.events.filter((e) => e.shop_id === sid);
+          return meta;
+        });
+
+        const mappedFaults = bundle.faults.map((f) => {
+          const base = mapCloudFaultToTicket(f, tempShops);
+          const dbTicket = mongoTickets.find((mt) => mt.ticket_id === base.ticket_id);
+          const ov = ticketOverrides[base.ticket_id];
+          return dbTicket ? { ...base, ...dbTicket } : ov ? { ...base, ...ov } : base;
+        });
+
+        const awsTicketIds = new Set(mappedFaults.map((t) => t.ticket_id));
+        mongoTickets.forEach((mt) => {
+          if (!awsTicketIds.has(mt.ticket_id)) {
+            mappedFaults.unshift(mt);
+          }
+        });
+
+        const mergedShops = tempShops.map((meta) => {
+          const shopEventsSubset = bundle.events.filter((e) => e.shop_id === meta.shop_id);
           const pirCount = shopEventsSubset.filter((e) => e.trigger_source === 'PIR').length;
           const camCount = shopEventsSubset.filter((e) => e.trigger_source !== 'PIR').length;
-
           return {
             ...meta,
-            confirmedTotal: byShop[sid] ?? shopEventsSubset.length,
+            confirmedTotal: byShop[meta.shop_id] ?? shopEventsSubset.length,
             pirCount,
             patrolCount: camCount,
-            lastHeartbeat: 'Live AWS Sync',
-            devices: buildDeviceListForShop(sid, bundle.deviceHealth, bundle.faults),
+            lastHeartbeat: 'Synced',
+            devices: buildDeviceListForShop(meta.shop_id, bundle.deviceHealth, mappedFaults, hasCloudData),
           };
         });
 
         const mappedEvents = bundle.events.map((ev) => {
           const triggerSrc = ev.trigger_source === 'PIR' ? 'PIR' : 'CAMERA_PATROL';
           const rawLoc = ev.zone_name || ev.location || '';
-          const friendlyLoc =
-            rawLoc === 'CAMERA_PATROL' || !rawLoc
-              ? 'General Store Aisle'
-              : rawLoc;
-          const localOverride = reviewOverrides[ev.event_id];
+          const normalizedArea = normalizeAreaName(rawLoc, ev.pir_device_id);
+          const localOverride = mongoReviewMap[ev.event_id];
+          const rawPest = ev.pest_type ? String(ev.pest_type).toUpperCase() : null;
+          const normalizedPest = rawPest
+            ? ['RAT', 'COCKROACH', 'LIZARD', 'SNAKE', 'CAT'].includes(rawPest)
+              ? rawPest
+              : 'OTHER'
+            : null;
+
+          // Check if event falls during an active fault period of the originating unit
+          const activeDeviceFault = mappedFaults.find((t) => {
+            if (t.shop_id !== ev.shop_id || t.status === 'Resolved & Verified') return false;
+            const matchesDevice =
+              (ev.pir_device_id && t.device_id === ev.pir_device_id) ||
+              (ev.camera_id && t.device_id === ev.camera_id);
+            if (!matchesDevice || !t.first_seen) return false;
+            return new Date(ev.observed_at).getTime() >= new Date(t.first_seen).getTime();
+          });
+
           return {
             event_id: ev.event_id,
             event_key: `confirmed#${ev.event_id}`,
             shop_id: ev.shop_id,
             camera_id: ev.camera_id || 'CAM-01',
             pir_device_id: ev.pir_device_id || null,
-            gpio_value: triggerSrc === 'PIR' ? 1 : 0,
             trigger_source: triggerSrc,
-            location: friendlyLoc,
+            location: normalizedArea === 'camera_patrol' ? 'General Store Area' : normalizedArea,
+            normalized_area: normalizedArea,
             status: ev.status || 'PEST_DETECTED',
-            pest_type: ev.pest_type ? String(ev.pest_type).toUpperCase() : null,
+            pest_type: normalizedPest,
             confidence: typeof ev.confidence === 'number' ? ev.confidence : 0.9,
             observed_at: ev.observed_at,
-            camera_capture_time: ev.observed_at,
-            response_time_sec: ev.response_time_sec ?? 0,
-            image_key: `confirmed/${ev.shop_id}/${ev.event_id}.jpg`,
-            image_url: imageByEventId.get(ev.event_id) || null,
+            image_url: ev.status === 'PEST_DETECTED' ? imageByEventId.get(ev.event_id) || null : null,
             detection_mode: ev.detection_mode || 'CLOUD',
-            review_status: localOverride || 'New',
+            is_test_record: String(ev.detection_mode || '').toUpperCase() === 'SIMULATED',
+            suppressed_by_fault: Boolean(activeDeviceFault),
+            review_status: normalizeReviewStatus(localOverride || 'New'),
+            verified_product_damage: null, // Never claim product damage unless verified in DB
           };
         });
 
-        const mappedFaults = bundle.faults.map((f) => {
-          const base = mapCloudFaultToTicket(f, mergedShops);
-          const ov = ticketOverrides[base.ticket_id];
-          return ov ? { ...base, ...ov } : base;
-        });
+        if (mongoConnected && mappedEvents.length > 0) {
+          syncMongoAwsSnapshot({ events: mappedEvents.slice(0, 100), faults: mappedFaults }).catch(() => {});
+        }
 
         const liveLogs = [
           ...bundle.faults.map((f, idx) => ({
@@ -254,20 +416,23 @@ export function GrobotProvider({ children }) {
         setLogs(liveLogs);
         setCloudState({
           loading: false,
+          hasLoadedOnce: true,
           error: null,
-          lastSyncedAt: new Date().toLocaleTimeString('en-IN'),
+          lastSyncedAt: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }),
           days,
           totalEvents: bundle.summary?.confirmed_events ?? bundle.eventsTotal,
           summary: bundle.summary,
           globalDiagnostics: bundle.globalDiagnostics,
           shopDiagnostics: bundle.shopDiagnostics,
           deviceHealth: bundle.deviceHealth,
+          mongoConnected,
+          mongoError: mongoConnected ? null : mongoRes?.error || 'MongoDB unavailable',
         });
       } catch (err) {
         setCloudState((prev) => ({
           ...prev,
           loading: false,
-          error: err?.message || 'Failed to sync with AWS cloud API.',
+          error: err?.message || 'Unable to load data',
         }));
       }
     },
@@ -275,14 +440,16 @@ export function GrobotProvider({ children }) {
   );
 
   const ensureEventImage = useCallback(async (ev) => {
-    if (!ev || ev.image_url) return ev;
+    if (!ev || ev.image_url || ev.status !== 'PEST_DETECTED') return ev;
     try {
-      const imgs = await fetchShopImages(ev.shop_id, 50);
+      const imgs = await fetchShopImages(ev.shop_id, 100);
       const map = new Map(imgs.map((i) => [i.event_id, i.image_url]));
       if (map.size > 0) {
         setEvents((prev) =>
           prev.map((item) =>
-            map.has(item.event_id) ? { ...item, image_url: map.get(item.event_id) } : item
+            item.status === 'PEST_DETECTED' && map.has(item.event_id)
+              ? { ...item, image_url: map.get(item.event_id) }
+              : item
           )
         );
       }
@@ -295,12 +462,14 @@ export function GrobotProvider({ children }) {
   const preloadShopImages = useCallback(async (shopId) => {
     if (!shopId || shopId === 'ALL') return;
     try {
-      const imgs = await fetchShopImages(shopId, 30);
+      const imgs = await fetchShopImages(shopId, 100);
       const map = new Map(imgs.map((i) => [i.event_id, i.image_url]));
       if (map.size > 0) {
         setEvents((prev) =>
           prev.map((item) =>
-            map.has(item.event_id) ? { ...item, image_url: map.get(item.event_id) } : item
+            item.status === 'PEST_DETECTED' && map.has(item.event_id)
+              ? { ...item, image_url: map.get(item.event_id) }
+              : item
           )
         );
       }
@@ -315,15 +484,10 @@ export function GrobotProvider({ children }) {
 
   const login = async ({ role, name, shopId }) => {
     const chosenShop = shopId || 'SHOP-001';
-    setUser({
-      role,
-      name,
-      shopId: chosenShop,
-      mode: 'cloud',
-    });
+    setUser({ role, name, shopId: chosenShop, mode: 'cloud' });
     await syncCloudData({
       shopId: role === 'shopkeeper' ? chosenShop : null,
-      days: cloudState.days || 'all',
+      days: 'all',
     });
   };
 
@@ -358,10 +522,18 @@ export function GrobotProvider({ children }) {
   };
 
   const updateEventReview = (eventId, reviewStatus) => {
-    setReviewOverrides((prev) => ({ ...prev, [eventId]: reviewStatus }));
+    const norm = normalizeReviewStatus(reviewStatus);
+    const evObj = events.find((e) => e.event_id === eventId);
+    setReviewOverrides((prev) => ({ ...prev, [eventId]: norm }));
     setEvents((prev) =>
-      prev.map((ev) => (ev.event_id === eventId ? { ...ev, review_status: reviewStatus } : ev))
+      prev.map((ev) => (ev.event_id === eventId ? { ...ev, review_status: norm } : ev))
     );
+    saveMongoReview({
+      event_id: eventId,
+      shop_id: evObj?.shop_id || user?.shopId || null,
+      review_status: norm,
+      updated_by: user?.name || 'shopkeeper',
+    }).catch(() => {});
   };
 
   const toggleTicketDiagnostic = (ticketId, diagId) => {
@@ -375,6 +547,13 @@ export function GrobotProvider({ children }) {
           ...o,
           [ticketId]: { ...(o[ticketId] || {}), diagnostics: nextDiags },
         }));
+        updateMongoTicket(ticketId, {
+          diagnostics: nextDiags,
+          shop_id: t.shop_id,
+          device_id: t.device_id,
+          title: t.title,
+          severity: t.severity,
+        }).catch(() => {});
         return { ...t, diagnostics: nextDiags };
       })
     );
@@ -393,20 +572,32 @@ export function GrobotProvider({ children }) {
           ...o,
           [ticketId]: { ...(o[ticketId] || {}), ...patch },
         }));
-        if (nextStatus === 'Resolved & Verified') {
-          setShops((prevShops) =>
-            prevShops.map((s) =>
-              s.shop_id === t.shop_id
-                ? {
-                    ...s,
-                    devices: s.devices.map((d) =>
-                      d.id === t.device_id ? { ...d, status: 'Healthy', lastCheck: 'Verified just now' } : d
-                    ),
-                  }
-                : s
-            )
-          );
-        }
+        updateMongoTicket(ticketId, {
+          ...patch,
+          shop_id: t.shop_id,
+          device_id: t.device_id,
+          title: t.title,
+          severity: t.severity,
+        }).catch(() => {});
+        setShops((prevShops) =>
+          prevShops.map((s) =>
+            s.shop_id === t.shop_id
+              ? {
+                  ...s,
+                  devices: s.devices.map((d) =>
+                    d.id === t.device_id
+                      ? {
+                          ...d,
+                          status: mapTicketStatusToEquipmentCondition(nextStatus),
+                          lastCheck: 'Just updated',
+                          ticketStatus: nextStatus === 'Resolved & Verified' ? null : nextStatus,
+                        }
+                      : d
+                  ),
+                }
+              : s
+          )
+        );
         return { ...t, ...patch };
       })
     );
@@ -420,32 +611,35 @@ export function GrobotProvider({ children }) {
       shop_id,
       shop_name: shopObj ? shopObj.name : shop_id,
       device_id,
-      formal_unit_name: unitMeta?.formalName || 'Store Monitoring Unit',
-      formal_area: unitMeta?.location || 'Store Floor',
+      formal_unit_name: unitMeta?.formalName || 'Store Detector',
+      formal_area: unitMeta?.area || 'Store Floor',
       component,
       pin_interface: 'Store Service Request',
       severity,
       status: 'Open',
       title,
       description,
-      reported_at: new Date().toLocaleString('en-IN'),
+      reported_at: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
       assigned_to: 'Karthik Rao (Tech-01)',
       blocks_observations: severity === 'Critical' || severity === 'High',
       diagnostics: [
-        { id: 'd1', label: `Inspect ${device_id} power & wiring`, passed: false },
+        { id: 'd1', label: `Inspect ${device_id} wiring & power`, passed: false },
         { id: 'd2', label: `Run live ${device_id} test check`, passed: false },
         { id: 'd3', label: 'Confirm clean readings in cloud', passed: false },
       ],
       notes: 'Service request submitted by shopkeeper.',
     };
     setTickets((prev) => [newTicket, ...prev]);
+    createMongoTicket(newTicket).catch(() => {});
     setShops((prev) =>
       prev.map((s) =>
         s.shop_id === shop_id
           ? {
               ...s,
               devices: s.devices.map((d) =>
-                d.id === device_id ? { ...d, status: 'Fault', lastCheck: 'Technician notified' } : d
+                d.id === device_id
+                  ? { ...d, status: 'Needs Repair', lastCheck: 'Service requested', faultTitle: title }
+                  : d
               ),
             }
           : s

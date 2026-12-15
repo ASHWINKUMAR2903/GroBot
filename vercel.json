@@ -1,4 +1,7 @@
 {
+  "installCommand": "npm install && npm --prefix frontend install && npm --prefix backend install",
+  "buildCommand": "npm --prefix frontend run build",
+  "outputDirectory": "frontend/dist",
   "rewrites": [
     {
       "source": "/cloud-api/(.*)",
@@ -7,6 +10,10 @@
     {
       "source": "/grobot-api/(.*)",
       "destination": "/api/grobot-proxy?__path=$1"
+    },
+    {
+      "source": "/db-api/(.*)",
+      "destination": "/api/db-proxy?__path=$1"
     }
   ]
 }

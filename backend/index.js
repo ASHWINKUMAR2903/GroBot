@@ -1,0 +1,161 @@
+import path from 'path';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import express from 'express';
+import {
+  handleDbHealth,
+  handleGetState,
+  handleBootstrapFromMongo,
+  handleSaveReview,
+  handleCreateTicket,
+  handleUpdateTicket,
+  handleSyncAwsEvents,
+} from './dbHandlers.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, '../.env.local') });
+dotenv.config({ path: path.resolve(__dirname, '.env.local') });
+dotenv.config();
+
+const DEFAULT_AWS_BASE = 'https://xtcr07t17c.execute-api.ap-southeast-2.amazonaws.com';
+const cloudCache = new Map();
+const CACHE_TTL_MS = 30 * 1000;
+
+const app = express();
+const PORT = Number(process.env.PORT || 5000);
+
+// CORS middleware so separate frontend deployments (e.g. Vercel -> Render/Railway) work seamlessly
+app.use((req, res, next) => {
+  const allowedOrigin = process.env.CORS_ORIGIN || req.headers.origin || '*';
+  res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-grobot-proxy-sid');
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
+app.use(express.json({ limit: '4mb' }));
+
+// Health check for Render / Railway / Vercel
+app.get('/', (_req, res) => {
+  res.json({ ok: true, service: 'grobot-backend', status: 'running' });
+});
+
+app.get('/health', async (_req, res) => {
+  const db = await handleDbHealth();
+  res.status(200).json({ ok: true, service: 'grobot-backend', mongo: db.body });
+});
+
+// --- MongoDB Routes (both /api/db/* and /db-api/* aliases supported) ---
+const dbRouter = express.Router();
+
+dbRouter.get('/health', async (_req, res) => {
+  const out = await handleDbHealth();
+  res.status(out.status).json(out.body);
+});
+
+dbRouter.get('/state', async (req, res) => {
+  const shopId = req.query.shop_id ? String(req.query.shop_id) : null;
+  const out = await handleGetState(shopId);
+  res.status(out.status).json(out.body);
+});
+
+dbRouter.get('/bootstrap', async (req, res) => {
+  const shopId = req.query.shop_id ? String(req.query.shop_id) : null;
+  const out = await handleBootstrapFromMongo(shopId);
+  res.status(out.status).json(out.body);
+});
+
+dbRouter.post('/reviews', async (req, res) => {
+  const out = await handleSaveReview(req.body);
+  res.status(out.status).json(out.body);
+});
+
+dbRouter.post('/tickets', async (req, res) => {
+  const out = await handleCreateTicket(req.body);
+  res.status(out.status).json(out.body);
+});
+
+dbRouter.patch('/tickets/:ticketId', async (req, res) => {
+  const out = await handleUpdateTicket(decodeURIComponent(req.params.ticketId), req.body);
+  res.status(out.status).json(out.body);
+});
+
+dbRouter.post('/sync-aws', async (req, res) => {
+  const out = await handleSyncAwsEvents(req.body);
+  res.status(out.status).json(out.body);
+});
+
+app.use('/api/db', dbRouter);
+app.use('/db-api', dbRouter);
+
+// --- AWS API Gateway Proxy (/cloud-api/*) for standalone backend deployments ---
+async function fetchUpstreamWithRetry(targetUrl, apiToken, retries = 2) {
+  let lastRes = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const upstream = await fetch(targetUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        Accept: 'application/json',
+      },
+    });
+    lastRes = upstream;
+    if (upstream.status !== 503 && upstream.status !== 429) return upstream;
+    if (attempt < retries) await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+  }
+  return lastRes;
+}
+
+app.use('/cloud-api', async (req, res) => {
+  try {
+    const awsBase = (process.env.GROBOT_API_BASE || DEFAULT_AWS_BASE).replace(/\/+$/, '');
+    const apiToken = process.env.GROBOT_API_TOKEN || '';
+    if (!apiToken) {
+      res.status(500).json({ ok: false, error: 'Missing GROBOT_API_TOKEN environment variable.' });
+      return;
+    }
+
+    const urlObj = new URL(req.url || '/', 'http://localhost');
+    const bypassCache = urlObj.searchParams.get('nocache') === '1';
+    if (bypassCache) urlObj.searchParams.delete('nocache');
+
+    const cacheKey = urlObj.pathname + urlObj.search;
+    const now = Date.now();
+    if (!bypassCache && cloudCache.has(cacheKey)) {
+      const cached = cloudCache.get(cacheKey);
+      if (now - cached.timestamp < CACHE_TTL_MS) {
+        res.status(cached.status);
+        res.setHeader('Content-Type', cached.contentType);
+        res.setHeader('X-Grobot-Cache', 'HIT');
+        res.send(cached.body);
+        return;
+      }
+    }
+
+    const upstream = await fetchUpstreamWithRetry(`${awsBase}/api${cacheKey}`, apiToken, 2);
+    const contentType = upstream.headers.get('content-type') || 'application/json';
+    const body = Buffer.from(await upstream.arrayBuffer());
+    if (upstream.status === 200) {
+      cloudCache.set(cacheKey, { status: upstream.status, contentType, body, timestamp: Date.now() });
+    }
+    res.status(upstream.status);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Grobot-Cache', 'MISS');
+    res.send(body);
+  } catch (err) {
+    res.status(502).json({ ok: false, error: err?.message || 'Cloud proxy error' });
+  }
+});
+
+// Start HTTP listener when running on Render / Railway / Local Node.js (skipped on Vercel serverless)
+if (!process.env.VERCEL) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`GROBOT Node.js backend listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+export default app;

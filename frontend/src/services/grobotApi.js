@@ -1,5 +1,7 @@
-const CLOUD_PROXY = '/cloud-api';
-const SESSION_PROXY = '/grobot-api';
+const BACKEND_ORIGIN = (import.meta.env.VITE_BACKEND_URL || '').replace(/\/+$/, '');
+const CLOUD_PROXY = `${BACKEND_ORIGIN}/cloud-api`;
+const SESSION_PROXY = `${BACKEND_ORIGIN}/grobot-api`;
+const DB_PROXY = `${BACKEND_ORIGIN}/db-api`;
 
 function getProxySid() {
   const key = 'grobot_proxy_sid';
@@ -177,4 +179,59 @@ export async function awsSessionLogout() {
   await fetch(`${SESSION_PROXY}/logout`, {
     headers: { 'x-grobot-proxy-sid': getProxySid() },
   }).catch(() => {});
+}
+
+// --- Node.js + MongoDB Backend Client ---
+
+export async function fetchMongoHealth() {
+  const res = await fetch(`${DB_PROXY}/health`);
+  return res.json();
+}
+
+export async function fetchMongoState(shopId = null) {
+  const qs = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : '';
+  const res = await fetch(`${DB_PROXY}/state${qs}`);
+  return res.json();
+}
+
+export async function fetchMongoBootstrap(shopId = null) {
+  const qs = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : '';
+  const res = await fetch(`${DB_PROXY}/bootstrap${qs}`);
+  return res.json();
+}
+
+export async function saveMongoReview({ event_id, shop_id, review_status, updated_by }) {
+  const res = await fetch(`${DB_PROXY}/reviews`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ event_id, shop_id, review_status, updated_by }),
+  });
+  return res.json();
+}
+
+export async function createMongoTicket(ticket) {
+  const res = await fetch(`${DB_PROXY}/tickets`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(ticket),
+  });
+  return res.json();
+}
+
+export async function updateMongoTicket(ticketId, patch) {
+  const res = await fetch(`${DB_PROXY}/tickets/${encodeURIComponent(ticketId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  return res.json();
+}
+
+export async function syncMongoAwsSnapshot({ events, faults }) {
+  const res = await fetch(`${DB_PROXY}/sync-aws`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ events, faults }),
+  });
+  return res.json();
 }
