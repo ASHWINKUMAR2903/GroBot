@@ -1,4 +1,5 @@
 import { getDb } from './db.js';
+import { getMailerStatus, sendTechnicianFaultEmail } from './mailer.js';
 
 export function handleGetConfig() {
   return {
@@ -22,6 +23,7 @@ export function handleGetConfig() {
           String(process.env.MAINTENANCE_REQUIRE_ALL_CHECKS ?? 'true').toLowerCase() !== 'false',
         cooldownSeconds: Number(process.env.MAINTENANCE_COOLDOWN_SECONDS || 120),
       },
+      email: getMailerStatus(),
     },
   };
 }
@@ -179,7 +181,7 @@ export async function handleSaveReview(payload) {
   }
 }
 
-export async function handleCreateTicket(payload) {
+function buildTicketDocument(payload) {
   const {
     ticket_id,
     shop_id,
@@ -198,45 +200,87 @@ export async function handleCreateTicket(payload) {
     blocks_observations,
   } = payload || {};
 
+  const now = new Date().toISOString();
+  const autoBlockEnv =
+    String(process.env.MAINTENANCE_AUTO_BLOCK_OBSERVATIONS ?? 'true').toLowerCase() !== 'false';
+
+  return {
+    ticket_id: ticket_id || `TKT-MDB-${Date.now()}`,
+    shop_id,
+    shop_name: shop_name || shop_id,
+    device_id,
+    formal_unit_name: formal_unit_name || 'Store Monitoring Unit',
+    formal_area: formal_area || 'Store Floor',
+    component: component || device_id,
+    pin_interface: pin_interface || 'Store Service Request',
+    severity: severity || process.env.MAINTENANCE_DEFAULT_SEVERITY || 'High',
+    status: status || 'Open',
+    title,
+    description: description || '',
+    reported_at: now,
+    updated_at: now,
+    assigned_to: process.env.DEFAULT_TECHNICIAN_NAME || 'Karthik Rao (Tech-01)',
+    technician_email: process.env.DEFAULT_TECHNICIAN_EMAIL || 'tech01@grobot.retail',
+    blocks_observations:
+      blocks_observations !== undefined ? Boolean(blocks_observations) : autoBlockEnv,
+    diagnostics: Array.isArray(diagnostics) ? diagnostics : [],
+    notes: notes || '',
+  };
+}
+
+export async function handleCreateTicket(payload) {
+  const { shop_id, device_id, title } = payload || {};
+
   if (!shop_id || !device_id || !title) {
     return { status: 400, body: { ok: false, error: 'shop_id, device_id and title are required' } };
   }
 
+  const doc = buildTicketDocument(payload);
+  let dbSaved = false;
+
   try {
     const db = await getDb();
-    const now = new Date().toISOString();
-    const autoBlockEnv =
-      String(process.env.MAINTENANCE_AUTO_BLOCK_OBSERVATIONS ?? 'true').toLowerCase() !== 'false';
-    const doc = {
-      ticket_id: ticket_id || `TKT-MDB-${Date.now()}`,
-      shop_id,
-      shop_name: shop_name || shop_id,
-      device_id,
-      formal_unit_name: formal_unit_name || 'Store Monitoring Unit',
-      formal_area: formal_area || 'Store Floor',
-      component: component || device_id,
-      pin_interface: pin_interface || 'Store Service Request',
-      severity: severity || process.env.MAINTENANCE_DEFAULT_SEVERITY || 'High',
-      status: status || 'Open',
-      title,
-      description: description || '',
-      reported_at: now,
-      updated_at: now,
-      assigned_to: process.env.DEFAULT_TECHNICIAN_NAME || 'Karthik Rao (Tech-01)',
-      blocks_observations:
-        blocks_observations !== undefined ? Boolean(blocks_observations) : autoBlockEnv,
-      diagnostics: Array.isArray(diagnostics) ? diagnostics : [],
-      notes: notes || '',
-    };
-
     await db
       .collection('fault_tickets')
       .updateOne({ ticket_id: doc.ticket_id }, { $set: doc }, { upsert: true });
-
-    return { status: 201, body: { ok: true, ticket: doc } };
-  } catch (err) {
-    return { status: 503, body: { ok: false, error: err?.message || 'Failed to create ticket' } };
+    dbSaved = true;
+  } catch {
+    dbSaved = false;
   }
+
+  const emailNotification = await sendTechnicianFaultEmail(doc, {
+    trigger: payload?.trigger === 'auto' ? 'auto' : 'manual',
+  });
+
+  if (!dbSaved) {
+    return {
+      status: 201,
+      body: {
+        ok: true,
+        persistedToMongo: false,
+        ticket: {
+          ...doc,
+          email_notified: Boolean(emailNotification?.sent),
+          email_status: emailNotification,
+        },
+        emailNotification,
+      },
+    };
+  }
+
+  return {
+    status: 201,
+    body: {
+      ok: true,
+      persistedToMongo: true,
+      ticket: {
+        ...doc,
+        email_notified: Boolean(emailNotification?.sent),
+        email_status: emailNotification,
+      },
+      emailNotification,
+    },
+  };
 }
 
 export async function handleUpdateTicket(ticketId, payload) {
@@ -281,8 +325,41 @@ export async function handleUpdateTicket(ticketId, payload) {
   }
 }
 
+export async function handleNotifyFaults(payload) {
+  const { faults = [], trigger = 'auto' } = payload || {};
+  const openFaults = Array.isArray(faults)
+    ? faults.filter((f) => f && f.status !== 'Resolved' && f.status !== 'Closed')
+    : [];
+
+  const results = [];
+  for (const fault of openFaults) {
+    const res = await sendTechnicianFaultEmail(fault, { trigger });
+    results.push({ ticket_id: fault.ticket_id, ...res });
+  }
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      checked: openFaults.length,
+      results,
+      mailer: getMailerStatus(),
+    },
+  };
+}
+
 export async function handleSyncAwsEvents(payload) {
   const { events = [], faults = [] } = payload || {};
+  const openFaults = Array.isArray(faults)
+    ? faults.filter((f) => f && f.status !== 'Resolved' && f.status !== 'Closed')
+    : [];
+
+  const emailNotifications = [];
+  for (const fault of openFaults) {
+    const emailRes = await sendTechnicianFaultEmail(fault, { trigger: 'auto' });
+    emailNotifications.push({ ticket_id: fault.ticket_id, ...emailRes });
+  }
+
   try {
     const db = await getDb();
     const now = new Date().toISOString();
@@ -311,9 +388,21 @@ export async function handleSyncAwsEvents(payload) {
 
     return {
       status: 200,
-      body: { ok: true, syncedEvents: events.length, syncedFaults: faults.length },
+      body: {
+        ok: true,
+        syncedEvents: events.length,
+        syncedFaults: faults.length,
+        emailNotifications,
+      },
     };
   } catch (err) {
-    return { status: 503, body: { ok: false, error: err?.message || 'Sync failed' } };
+    return {
+      status: 503,
+      body: {
+        ok: false,
+        error: err?.message || 'Sync failed',
+        emailNotifications,
+      },
+    };
   }
 }

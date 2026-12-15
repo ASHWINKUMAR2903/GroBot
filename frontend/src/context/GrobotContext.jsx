@@ -11,6 +11,7 @@ import {
   createMongoTicket,
   updateMongoTicket,
   syncMongoAwsSnapshot,
+  notifyTechnicianFaults,
 } from '../services/grobotApi';
 
 const REVIEW_STORAGE_KEY = 'grobot_local_reviews_v3';
@@ -157,9 +158,9 @@ function mapCloudFaultToTicket(f, shops) {
     fault_code: f.fault_code || 'DEVICE_FAULT',
     occurrence_count: f.occurrence_count || 1,
     first_seen: f.first_seen || null,
-    title: `${unitMeta?.formalName || f.device_id} reading issue`,
+    title: `${unitMeta?.area || 'Store'} unit needs a check`,
     technical_title: `${f.device_id} ${f.fault_code ? f.fault_code.replace(/_/g, ' ') : 'Hardware Fault'} (${f.occurrence_count || 1}x)`,
-    description: `Irregular readings detected in ${unitMeta?.area || f.shop_id}.`,
+    description: `Unusual activity reported for the ${unitMeta?.area || 'store'} unit. Our technician is automatically notified by email to check and fix it.`,
     reported_at: f.last_seen
       ? new Date(f.last_seen).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
       : 'Recent',
@@ -414,6 +415,29 @@ export function GrobotProvider({ children }) {
           syncMongoAwsSnapshot({ events: mappedEvents.slice(0, 100), faults: mappedFaults }).catch(() => {});
         }
 
+        const openFaultsForEmail = mappedFaults.filter(
+          (t) => t.status !== 'Resolved & Verified'
+        );
+        if (openFaultsForEmail.length > 0) {
+          notifyTechnicianFaults({ faults: openFaultsForEmail, trigger: 'auto' })
+            .then((mailRes) => {
+              if (!mailRes?.ok || !Array.isArray(mailRes.results)) return;
+              const byTicket = new Map(mailRes.results.map((r) => [r.ticket_id, r]));
+              setTickets((prev) =>
+                prev.map((t) => {
+                  const mr = byTicket.get(t.ticket_id);
+                  if (!mr) return t;
+                  return {
+                    ...t,
+                    email_notified: Boolean(mr.sent || mr.alreadySent),
+                    email_status: mr,
+                  };
+                })
+              );
+            })
+            .catch(() => {});
+        }
+
         const liveLogs = [
           ...bundle.faults.map((f, idx) => ({
             id: `FLT-LOG-${idx}`,
@@ -649,6 +673,7 @@ export function GrobotProvider({ children }) {
       description,
       reported_at: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
       assigned_to: workflowConfig?.users?.defaultTechnicianName || 'Karthik Rao (Tech-01)',
+      technician_email: workflowConfig?.users?.defaultTechnicianEmail || 'tech01@grobot.retail',
       blocks_observations: shouldBlock,
       diagnostics: [
         { id: 'd1', label: `Inspect ${device_id} wiring & power`, passed: false },
@@ -656,9 +681,26 @@ export function GrobotProvider({ children }) {
         { id: 'd3', label: 'Confirm clean readings in cloud', passed: false },
       ],
       notes: 'Service request submitted by shopkeeper.',
+      email_notified: false,
+      trigger: 'manual',
     };
     setTickets((prev) => [newTicket, ...prev]);
-    createMongoTicket(newTicket).catch(() => {});
+    createMongoTicket(newTicket)
+      .then((res) => {
+        if (!res?.emailNotification) return;
+        setTickets((prev) =>
+          prev.map((t) =>
+            t.ticket_id === newTicket.ticket_id
+              ? {
+                  ...t,
+                  email_notified: Boolean(res.emailNotification.sent || res.emailNotification.alreadySent),
+                  email_status: res.emailNotification,
+                }
+              : t
+          )
+        );
+      })
+      .catch(() => {});
     setShops((prev) =>
       prev.map((s) =>
         s.shop_id === shop_id

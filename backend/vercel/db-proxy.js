@@ -7,6 +7,7 @@ import {
   handleCreateTicket,
   handleUpdateTicket,
   handleSyncAwsEvents,
+  handleNotifyFaults,
 } from '../dbHandlers.js';
 
 async function readJsonBody(req) {
@@ -88,6 +89,13 @@ export default async function handler(req, res) {
     if (method === 'POST' && subPath === 'sync-aws') {
       const body = await readJsonBody(req);
       const out = await handleSyncAwsEvents(body);
+      res.status(out.status).json(out.body);
+      return;
+    }
+
+    if (method === 'POST' && subPath === 'notify-faults') {
+      const body = await readJsonBody(req);
+      const out = await handleNotifyFaults(body);
       res.status(out.status).json(out.body);
       return;
     }

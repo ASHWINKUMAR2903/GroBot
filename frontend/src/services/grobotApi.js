@@ -240,3 +240,12 @@ export async function syncMongoAwsSnapshot({ events, faults }) {
   });
   return res.json();
 }
+
+export async function notifyTechnicianFaults({ faults, trigger = 'auto' }) {
+  const res = await fetch(`${DB_PROXY}/notify-faults`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ faults, trigger }),
+  });
+  return res.json();
+}

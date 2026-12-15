@@ -75,10 +75,10 @@ function WrappedAreaTick({ x, y, payload }) {
         <text
           key={idx}
           x={0}
-          y={15 + idx * 14}
+          y={12 + idx * 13}
           textAnchor="middle"
           fill="#1e293b"
-          fontSize={12}
+          fontSize={11.5}
           fontWeight={600}
         >
           {line}
@@ -259,6 +259,24 @@ export default function ShopkeeperPortal() {
     }));
   }, [verifiedPestSightings, breakdownPeriod, headerRange, anchorMs]);
 
+  const topSpottedPest = useMemo(() => {
+    const withCount = [...pestBreakdownCards].sort((a, b) => b.count - a.count);
+    return withCount[0] && withCount[0].count > 0 ? withCount[0] : null;
+  }, [pestBreakdownCards]);
+
+  const pestFreeAreas = useMemo(
+    () => affectedAreasData.filter((a) => a.count === 0),
+    [affectedAreasData]
+  );
+
+  const safeDaysSummary = useMemo(() => {
+    const monitoredZeroDays = pestTrendsData.filter((pt) => pt.current === 0).length;
+    return {
+      monitoredZeroDays,
+      totalBuckets: pestTrendsData.length,
+    };
+  }, [pestTrendsData]);
+
   // No-Pest Detected green statistics chart series
   const noPestChartData = useMemo(() => {
     const dailyMap = new Map();
@@ -395,45 +413,11 @@ export default function ShopkeeperPortal() {
       topbarRight={topbarRight}
       onRetrySync={() => syncCloudData({ shopId: currentShop.shop_id, days: 'all', forceRefresh: true })}
     >
-      {/* 1. EQUIPMENT FAULT BANNER (Highest priority, only when fault exists) */}
-      {!isInitialLoading && activeShopFaults.length > 0 && (
-        <div className="fault-banner">
-          <div className="fault-banner-left">
-            <div className="fault-banner-icon">
-              <AlertTriangle size={22} />
-            </div>
-            <div>
-              <h3>
-                Equipment Attention Needed: {activeShopFaults[0].formal_unit_name} (
-                {activeShopFaults[0].formal_area})
-              </h3>
-              <p>
-                Issue: <strong>{activeShopFaults[0].title}</strong> · Technician Status:{' '}
-                <span className="badge badge-warning">
-                  {activeShopFaults[0].status === 'Open'
-                    ? 'Needs Repair'
-                    : activeShopFaults[0].status === 'Investigating'
-                      ? 'Technician Assigned'
-                      : 'Under Maintenance'}
-                </span>
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="btn btn-danger btn-sm"
-            onClick={() => setActiveTab('equipment')}
-          >
-            View Equipment
-          </button>
-        </div>
-      )}
-
       {/* INITIAL LOADING SKELETONS */}
       {isInitialLoading && (
         <>
-          <div className="grid-4">
-            {[1, 2, 3, 4].map((i) => (
+          <div className="grid-3">
+            {[1, 2, 3].map((i) => (
               <div key={i} className="skeleton-box" style={{ height: '124px' }} />
             ))}
           </div>
@@ -445,32 +429,63 @@ export default function ShopkeeperPortal() {
         </>
       )}
 
-      {/* TAB 1: MY SHOP (EXACT HOMEPAGE ORDER) */}
+      {/* TAB 1: MY SHOP (FOCUSED ON PEST DETECTION, NO CLUTTER OR TECHNICAL JARGON) */}
       {!isInitialLoading && activeTab === 'overview' && (
         <>
-          {/* 2. FOUR SUMMARY CARDS */}
-          <div className="grid-4">
+          {/* 1. PEST DETECTION INTRO BANNER */}
+          <div
+            className="card"
+            style={{
+              background: 'linear-gradient(135deg, #f0fdf4 0%, #ffffff 70%)',
+              borderColor: '#bbf7d0',
+              padding: '18px 22px',
+            }}
+          >
             <div
-              className="stat-card clickable"
-              onClick={() => jumpToSightings({ status: 'NEEDS_CHECK' })}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '16px',
+                flexWrap: 'wrap',
+              }}
             >
-              <div className="stat-card-row">
-                <div className="stat-icon-box amber">
-                  <Bell size={22} />
+              <div>
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    color: '#15803d',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.04em',
+                    marginBottom: '4px',
+                  }}
+                >
+                  <ShieldCheck size={15} />
+                  Automated Store Pest Detection
                 </div>
-                <div>
-                  <div className="stat-num">{needsCheckingCount}</div>
-                  <div className="stat-label">Needs Checking</div>
+                <div style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                  Smart Pest Protection for {currentShop.name}
+                </div>
+                <div style={{ fontSize: '13.5px', color: 'var(--text-secondary)', marginTop: '3px' }}>
+                  Cameras &amp; store area monitors watch for Rats, Cockroaches, Lizards, Snakes, and Cats so you know exactly which shelf needs cleaning.
                 </div>
               </div>
-              <div
-                className="stat-delta"
-                style={{ color: needsCheckingCount > 0 ? '#d97706' : '#16a34a' }}
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => jumpToSightings()}
               >
-                {needsCheckingCount > 0 ? 'Tap to inspect sightings' : 'All sightings checked'}
-              </div>
+                View All Sightings <ArrowRight size={14} />
+              </button>
             </div>
+          </div>
 
+          {/* 2. THREE PEST SUMMARY CARDS */}
+          <div className="grid-3">
             <div
               className="stat-card clickable"
               onClick={() => jumpToSightings({ date: sightingsComparison.windowPeriodKey })}
@@ -554,31 +569,31 @@ export default function ShopkeeperPortal() {
                 </div>
               </div>
               <div className="stat-delta" style={{ color: 'var(--text-secondary)' }}>
-                Tap to view area sightings
+                Tap to inspect sightings in this area
               </div>
             </div>
 
-            <div className="stat-card clickable" onClick={() => setActiveTab('equipment')}>
+            <div
+              className="stat-card clickable"
+              onClick={() =>
+                jumpToSightings({
+                  pest: topSpottedPest ? topSpottedPest.key : 'ALL',
+                })
+              }
+            >
               <div className="stat-card-row">
-                <div className="stat-icon-box green">
-                  <ShieldCheck size={22} />
+                <div className="stat-icon-box amber" style={{ fontSize: '22px' }}>
+                  {topSpottedPest ? topSpottedPest.emoji : <Bug size={22} />}
                 </div>
                 <div>
                   <div className="stat-num" style={{ fontSize: '20px', lineHeight: 1.2 }}>
-                    {hasAnyUnavailable
-                      ? 'Unavailable'
-                      : `${workingDevicesCount} of ${currentShop.devices.length} working`}
+                    {topSpottedPest ? `${topSpottedPest.label} (${topSpottedPest.count})` : 'None yet'}
                   </div>
-                  <div className="stat-label">Equipment Status</div>
+                  <div className="stat-label">Most Spotted Pest</div>
                 </div>
               </div>
-              <div
-                className="stat-delta"
-                style={{ color: activeShopFaults.length > 0 ? '#dc2626' : '#16a34a' }}
-              >
-                {activeShopFaults.length > 0
-                  ? `${activeShopFaults.length} equipment needs attention`
-                  : 'All store detectors healthy'}
+              <div className="stat-delta" style={{ color: 'var(--text-secondary)' }}>
+                Tap to view sightings by pest type
               </div>
             </div>
           </div>
@@ -602,35 +617,38 @@ export default function ShopkeeperPortal() {
                 <option value="all">All Time</option>
               </select>
             </div>
-            <div style={{ width: '100%', height: 300 }}>
+            <div style={{ width: '100%', height: 330 }}>
               <ResponsiveContainer>
                 <BarChart
                   data={affectedAreasData}
-                  margin={{ top: 24, right: 20, left: 16, bottom: 52 }}
+                  margin={{ top: 24, right: 20, left: 26, bottom: 72 }}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke="#e5ece8" />
                   <XAxis
                     dataKey="area"
                     interval={0}
                     tick={<WrappedAreaTick />}
-                    height={56}
+                    height={58}
                     label={{
                       value: 'Store Areas',
                       position: 'insideBottom',
-                      offset: -6,
+                      offset: -22,
+                      style: { textAnchor: 'middle' },
                       fontSize: 13,
                       fontWeight: 600,
                       fill: '#334155',
                     }}
                   />
                   <YAxis
+                    width={54}
                     allowDecimals={false}
                     tick={{ fontSize: 12.5, fill: '#334155' }}
                     label={{
                       value: 'Number of Pest Sightings',
                       angle: -90,
                       position: 'insideLeft',
-                      offset: 4,
+                      offset: -4,
+                      style: { textAnchor: 'middle' },
                       fontSize: 13,
                       fontWeight: 600,
                       fill: '#334155',
@@ -745,9 +763,9 @@ export default function ShopkeeperPortal() {
                 <option value="all">All Time</option>
               </select>
             </div>
-            <div style={{ width: '100%', height: 300 }}>
+            <div style={{ width: '100%', height: 310 }}>
               <ResponsiveContainer>
-                <LineChart data={pestTrendsData} margin={{ top: 14, right: 20, left: 16, bottom: 32 }}>
+                <LineChart data={pestTrendsData} margin={{ top: 14, right: 20, left: 26, bottom: 38 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e5ece8" />
                   <XAxis
                     dataKey="label"
@@ -756,20 +774,23 @@ export default function ShopkeeperPortal() {
                     label={{
                       value: 'Time Period',
                       position: 'insideBottom',
-                      offset: -18,
+                      offset: -20,
+                      style: { textAnchor: 'middle' },
                       fontSize: 13,
                       fontWeight: 600,
                       fill: '#334155',
                     }}
                   />
                   <YAxis
+                    width={54}
                     allowDecimals={false}
                     tick={{ fontSize: 12.5, fill: '#334155' }}
                     label={{
                       value: 'Number of Pest Sightings',
                       angle: -90,
                       position: 'insideLeft',
-                      offset: 4,
+                      offset: -4,
+                      style: { textAnchor: 'middle' },
                       fontSize: 13,
                       fontWeight: 600,
                       fill: '#334155',
@@ -889,42 +910,99 @@ export default function ShopkeeperPortal() {
             </div>
           </div>
 
-          {/* 7. NO PEST DETECTED STATISTICS (Separate green chart) */}
+          {/* 7. PEST-FREE STORE AREAS & SAFE DAYS (Meaningful clean-area summary) */}
           <div className="card">
             <div className="card-header">
               <div>
-                <div className="card-title">No Pest Detected</div>
+                <div className="card-title">Pest-Free Areas &amp; Clean Days</div>
+                <div className="card-desc">
+                  Store areas and time slots where no pests were spotted
+                </div>
               </div>
-              <span className="badge badge-success">{noPestRecords.length} Clear Checks</span>
+              <span className="badge badge-success">
+                {noPestChartData.length > 0
+                  ? `${noPestRecords.length} Safe Checks`
+                  : `${pestFreeAreas.length} of ${affectedAreasData.length} Safe Areas`}
+              </span>
             </div>
             {noPestChartData.length === 0 ? (
-              <div
-                style={{
-                  padding: '20px',
-                  borderRadius: '10px',
-                  background: '#f0fdf4',
-                  border: '1px solid #bbf7d0',
-                  color: '#15803d',
-                  fontSize: '14px',
-                  fontWeight: 600,
-                }}
-              >
-                0 clear-check records stored in the current period (only confirmed pest sightings are saved in this log).
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {pestFreeAreas.length > 0 ? (
+                  <div className="grid-4">
+                    {pestFreeAreas.map((areaObj) => (
+                      <div
+                        key={areaObj.area}
+                        style={{
+                          padding: '14px 16px',
+                          borderRadius: '10px',
+                          background: '#f0fdf4',
+                          border: '1px solid #bbf7d0',
+                          color: '#14532d',
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, fontSize: '14px' }}>{areaObj.area}</div>
+                        <div style={{ fontSize: '12.5px', color: '#15803d', marginTop: '4px' }}>
+                          0 pests spotted in this period
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      padding: '16px 18px',
+                      borderRadius: '10px',
+                      background: '#f0fdf4',
+                      border: '1px solid #bbf7d0',
+                      color: '#14532d',
+                      fontSize: '14px',
+                      fontWeight: 600,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '10px',
+                    }}
+                  >
+                    <span>
+                      {safeDaysSummary.monitoredZeroDays > 0
+                        ? `${safeDaysSummary.monitoredZeroDays} out of ${safeDaysSummary.totalBuckets} monitored time slots had zero pest activity.`
+                        : 'All listed store areas recorded at least 1 sighting in the selected range. Choose Today or Last 7 Days above to view pest-free areas.'}
+                    </span>
+                    <span className="badge badge-success">All cameras actively watching</span>
+                  </div>
+                )}
               </div>
             ) : (
               <div style={{ width: '100%', height: 220 }}>
                 <ResponsiveContainer>
-                  <BarChart data={noPestChartData} margin={{ top: 14, right: 20, left: 16, bottom: 26 }}>
+                  <BarChart data={noPestChartData} margin={{ top: 14, right: 20, left: 24, bottom: 32 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e5ece8" />
                     <XAxis
                       dataKey="date"
                       tick={{ fontSize: 12 }}
-                      label={{ value: 'Time Period', position: 'insideBottom', offset: -14, fontSize: 12.5, fill: '#334155' }}
+                      label={{
+                        value: 'Time Period',
+                        position: 'insideBottom',
+                        offset: -18,
+                        style: { textAnchor: 'middle' },
+                        fontSize: 12.5,
+                        fill: '#334155',
+                      }}
                     />
                     <YAxis
+                      width={50}
                       allowDecimals={false}
                       tick={{ fontSize: 12 }}
-                      label={{ value: 'Clear Checks', angle: -90, position: 'insideLeft', offset: 4, fontSize: 12.5, fill: '#334155' }}
+                      label={{
+                        value: 'Clean Checks',
+                        angle: -90,
+                        position: 'insideLeft',
+                        offset: -4,
+                        style: { textAnchor: 'middle' },
+                        fontSize: 12.5,
+                        fill: '#334155',
+                      }}
                     />
                     <Tooltip />
                     <Bar dataKey="clearChecks" name="No Pest Detected" fill="#16a34a" radius={[6, 6, 0, 0]} barSize={36} />
@@ -1176,7 +1254,7 @@ export default function ShopkeeperPortal() {
         </>
       )}
 
-      {/* TAB 3: EQUIPMENT STATUS (5 interactive clickable cards + modal) */}
+      {/* TAB 3: EQUIPMENT STATUS (5 interactive clickable cards + plain shopkeeper fault notices + modal) */}
       {!isInitialLoading && activeTab === 'equipment' && (
         <div className="card">
           <div className="card-header">
@@ -1184,12 +1262,44 @@ export default function ShopkeeperPortal() {
               <div className="card-title">
                 Equipment Status ({workingDevicesCount} of {currentShop.devices.length} devices working)
               </div>
+              <div className="card-desc">
+                If any store unit stops working properly, our technician is automatically emailed to fix it. You can also request help manually.
+              </div>
             </div>
             <button type="button" className="btn btn-primary" onClick={() => setFaultModalOpen(true)}>
               <PlusCircle size={15} />
               Request Technician
             </button>
           </div>
+
+          {activeShopFaults.length > 0 && (
+            <div className="fault-banner" style={{ marginBottom: '16px' }}>
+              <div className="fault-banner-left">
+                <div className="fault-banner-icon">
+                  <AlertTriangle size={22} />
+                </div>
+                <div>
+                  <h3>
+                    {activeShopFaults[0].formal_area} monitor needs repair
+                  </h3>
+                  <p>
+                    {activeShopFaults[0].description || 'This unit needs a technician check.'}{' '}
+                    Status:{' '}
+                    <span className="badge badge-warning">
+                      {activeShopFaults[0].status === 'Open'
+                        ? 'Needs Repair · Technician Emailed'
+                        : activeShopFaults[0].status === 'Investigating'
+                          ? 'Technician Assigned'
+                          : 'Being Repaired'}
+                    </span>
+                  </p>
+                </div>
+              </div>
+              <span className="badge badge-success" style={{ whiteSpace: 'nowrap' }}>
+                Auto-Email Active
+              </span>
+            </div>
+          )}
 
           <div className="grid-3">
             {currentShop.devices.map((dev) => {

@@ -11,6 +11,7 @@ import {
   handleCreateTicket,
   handleUpdateTicket,
   handleSyncAwsEvents,
+  handleNotifyFaults,
 } from './dbHandlers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -108,6 +109,11 @@ dbRouter.patch('/tickets/:ticketId', async (req, res) => {
 
 dbRouter.post('/sync-aws', async (req, res) => {
   const out = await handleSyncAwsEvents(req.body);
+  res.status(out.status).json(out.body);
+});
+
+dbRouter.post('/notify-faults', async (req, res) => {
+  const out = await handleNotifyFaults(req.body);
   res.status(out.status).json(out.body);
 });
 
