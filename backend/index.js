@@ -27,10 +27,21 @@ const CACHE_TTL_MS = 30 * 1000;
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
 
-// CORS middleware so separate frontend deployments (e.g. Vercel -> Render/Railway) work seamlessly
+// CORS middleware so https://grobott-six.vercel.app and local dev work seamlessly
 app.use((req, res, next) => {
-  const allowedOrigin = process.env.CORS_ORIGIN || req.headers.origin || '*';
-  res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+  const rawCors = process.env.CORS_ORIGIN || '*';
+  const reqOrigin = req.headers.origin;
+  if (rawCors === '*') {
+    res.setHeader('Access-Control-Allow-Origin', reqOrigin || '*');
+  } else {
+    const allowedList = rawCors.split(',').map((s) => s.trim()).filter(Boolean);
+    if (reqOrigin && allowedList.includes(reqOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+    } else if (allowedList.length > 0) {
+      res.setHeader('Access-Control-Allow-Origin', allowedList[0]);
+    }
+  }
+  res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-grobot-proxy-sid');
   if (req.method === 'OPTIONS') {
@@ -41,6 +52,9 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json({ limit: '4mb' }));
+app.use(express.urlencoded({ extended: false }));
+
+const sessionJar = new Map();
 
 // Health check for Render / Railway / Vercel
 app.get('/', (_req, res) => {
@@ -156,6 +170,67 @@ app.use('/cloud-api', async (req, res) => {
     res.send(body);
   } catch (err) {
     res.status(502).json({ ok: false, error: err?.message || 'Cloud proxy error' });
+  }
+});
+
+// --- Optional AWS Session Cookie Proxy (/grobot-api/*) ---
+app.use('/grobot-api', async (req, res) => {
+  try {
+    const awsBase = (process.env.GROBOT_API_BASE || DEFAULT_AWS_BASE).replace(/\/+$/, '');
+    const urlObj = new URL(req.url || '/', 'http://localhost');
+    const subPath = urlObj.pathname.replace(/^\/+/, '');
+    const qs = urlObj.searchParams.toString();
+    const targetPath = `/${subPath}${qs ? `?${qs}` : ''}`;
+    const proxySid = req.headers['x-grobot-proxy-sid'] || 'default';
+
+    if (req.method === 'POST' && subPath === 'login') {
+      const params = new URLSearchParams(req.body || {});
+      const loginRes = await fetch(`${awsBase}/login`, {
+        method: 'POST',
+        body: params,
+        redirect: 'manual',
+      });
+      const setCookies =
+        typeof loginRes.headers.getSetCookie === 'function' ? loginRes.headers.getSetCookie() : [];
+      const sessionCookie = setCookies.find((c) => c.startsWith('grobot_session='));
+
+      if (loginRes.status === 303 && sessionCookie) {
+        const cookiePair = sessionCookie.split(';')[0];
+        sessionJar.set(proxySid, cookiePair);
+        const meRes = await fetch(`${awsBase}/me`, { headers: { Cookie: cookiePair } });
+        const meData = meRes.ok ? await meRes.json() : {};
+        res.status(200).json({ ok: true, user: meData });
+        return;
+      }
+      res.status(401).json({ ok: false, error: 'Invalid GroBot username or password.' });
+      return;
+    }
+
+    if (subPath === 'logout') {
+      const cookie = sessionJar.get(proxySid);
+      if (cookie) {
+        await fetch(`${awsBase}/logout`, { headers: { Cookie: cookie }, redirect: 'manual' }).catch(() => {});
+        sessionJar.delete(proxySid);
+      }
+      res.status(200).json({ ok: true });
+      return;
+    }
+
+    const cookie = sessionJar.get(proxySid);
+    if (!cookie) {
+      res.status(401).json({ ok: false, error: 'Not authenticated.' });
+      return;
+    }
+
+    const upstream = await fetch(`${awsBase}${targetPath}`, {
+      method: req.method || 'GET',
+      headers: { Cookie: cookie },
+    });
+    res.status(upstream.status);
+    res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json');
+    res.send(Buffer.from(await upstream.arrayBuffer()));
+  } catch (err) {
+    res.status(502).json({ ok: false, error: err?.message || 'Session proxy error' });
   }
 });
 
