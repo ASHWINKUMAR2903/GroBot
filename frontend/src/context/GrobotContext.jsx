@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { SHOP_DIRECTORY, STORE_MONITORING_UNITS } from '../data/mockGrobotData';
 import {
   fetchAllCloudData,
@@ -187,6 +187,7 @@ function mapCloudFaultToTicket(f, shops) {
 export function GrobotProvider({ children }) {
   const [user, setUser] = useState(null);
   const [authChecking, setAuthChecking] = useState(() => Boolean(getStoredAuthToken()));
+  const customShopRef = useRef(null);
   const [shops, setShops] = useState(() =>
     SHOP_DIRECTORY.map((s) => ({
       ...s,
@@ -333,17 +334,36 @@ export function GrobotProvider({ children }) {
           }
         });
 
-        const shopIds = bundle.shops.length > 0 ? bundle.shops : SHOP_DIRECTORY.map((s) => s.shop_id);
+        const shopMap = new Map();
+        SHOP_DIRECTORY.forEach((s) => shopMap.set(s.shop_id, { ...s }));
+        if (mongoConnected && Array.isArray(mongoRes.shopDetails)) {
+          mongoRes.shopDetails.forEach((ms) => {
+            if (ms?.shop_id) {
+              shopMap.set(ms.shop_id, { ...(shopMap.get(ms.shop_id) || {}), ...ms });
+            }
+          });
+        }
+        if (customShopRef.current?.shop_id) {
+          const cs = customShopRef.current;
+          shopMap.set(cs.shop_id, { ...(shopMap.get(cs.shop_id) || {}), ...cs });
+        }
+        const shopIds = Array.from(
+          new Set([
+            ...(bundle.shops.length > 0 ? bundle.shops : []),
+            ...Array.from(shopMap.keys()),
+          ])
+        );
         const byShop = bundle.summary?.by_shop || {};
 
         const tempShops = shopIds.map((sid) => {
-          const meta = SHOP_DIRECTORY.find((s) => s.shop_id === sid) || {
-            shop_id: sid,
-            name: `Store ${sid}`,
-            owner: 'Store Owner',
-            area: 'Retail Store',
-          };
-          return meta;
+          return (
+            shopMap.get(sid) || {
+              shop_id: sid,
+              name: `Store ${sid}`,
+              owner: 'Store Owner',
+              area: 'Retail Store',
+            }
+          );
         });
 
         const mappedFaults = bundle.faults.map((f) => {
@@ -539,15 +559,18 @@ export function GrobotProvider({ children }) {
       const token = getStoredAuthToken();
       if (token) {
         try {
-          const me = await mongoFetchMe();
+          const meRes = await mongoFetchMe();
+          const me = meRes?.user || meRes;
           if (active && me) {
             setDemoModeActive(false);
+            customShopRef.current = meRes?.shop || null;
             const restored = {
               role: me.role,
               name: me.name,
               username: me.username,
               email: me.email,
               shopId: me.shop_id || 'SHOP-001',
+              shop: meRes?.shop || null,
               permissions: me.permissions || [],
               mode: 'mongo',
             };
@@ -599,12 +622,14 @@ export function GrobotProvider({ children }) {
     const res = await mongoSignIn({ identifier, password });
     setStoredAuthToken(res.token);
     setDemoModeActive(false);
+    customShopRef.current = res.shop || null;
     const signedUser = {
       role: res.user.role,
       name: res.user.name,
       username: res.user.username,
       email: res.user.email,
       shopId: res.user.shop_id || 'SHOP-001',
+      shop: res.shop || null,
       permissions: res.user.permissions || ROLE_PERMISSIONS_MAP[res.user.role] || [],
       mode: 'mongo',
     };
@@ -616,16 +641,38 @@ export function GrobotProvider({ children }) {
     return signedUser;
   };
 
-  const signUpWithMongo = async ({ name, username, email, password, role, shop_id, phone }) => {
-    const res = await mongoSignUp({ name, username, email, password, role, shop_id, phone });
+  const signUpWithMongo = async ({
+    name,
+    username,
+    email,
+    password,
+    role,
+    shop_id,
+    store_name,
+    store_area,
+    phone,
+  }) => {
+    const res = await mongoSignUp({
+      name,
+      username,
+      email,
+      password,
+      role,
+      shop_id,
+      store_name,
+      store_area,
+      phone,
+    });
     setStoredAuthToken(res.token);
     setDemoModeActive(false);
+    customShopRef.current = res.shop || null;
     const createdUser = {
       role: res.user.role,
       name: res.user.name,
       username: res.user.username,
       email: res.user.email,
       shopId: res.user.shop_id || 'SHOP-001',
+      shop: res.shop || null,
       permissions: res.user.permissions || ROLE_PERMISSIONS_MAP[res.user.role] || [],
       mode: 'mongo',
     };
@@ -640,6 +687,7 @@ export function GrobotProvider({ children }) {
   // Demo fallback login (used when user opens Demo Portal in the corner or when login fails)
   const login = async ({ role, name, shopId }) => {
     const chosenShop = shopId || 'SHOP-001';
+    customShopRef.current = null;
     setStoredAuthToken('');
     setDemoModeActive(true);
     setUser({
@@ -678,6 +726,7 @@ export function GrobotProvider({ children }) {
 
   const logout = () => {
     mongoLogout();
+    customShopRef.current = null;
     setStoredAuthToken('');
     setDemoModeActive(false);
     awsSessionLogout();

@@ -224,7 +224,9 @@ export async function handleSignUp(payload, clientKey = 'global') {
   const email = String(payload?.email || '').trim().toLowerCase();
   const password = String(payload?.password || '');
   const role = String(payload?.role || 'shopkeeper').trim().toLowerCase();
-  const shopId = payload?.shop_id ? String(payload.shop_id).trim().toUpperCase() : 'SHOP-001';
+  const requestedShopId = payload?.shop_id ? String(payload.shop_id).trim().toUpperCase() : '';
+  const storeName = String(payload?.store_name || '').trim();
+  const storeArea = String(payload?.store_area || '').trim();
   const phone = String(payload?.phone || '').trim();
 
   if (!name || name.length < 2) {
@@ -247,6 +249,12 @@ export async function handleSignUp(payload, clientKey = 'global') {
   if (!ROLE_PERMISSIONS[role]) {
     return { status: 400, body: { ok: false, error: 'Invalid role selected.' } };
   }
+  if (role === 'shopkeeper' && !requestedShopId && storeName.length < 2) {
+    return {
+      status: 400,
+      body: { ok: false, error: 'Please enter your Store Name (at least 2 characters).' },
+    };
+  }
 
   try {
     const db = await getDb();
@@ -263,15 +271,52 @@ export async function handleSignUp(payload, clientKey = 'global') {
     }
 
     let resolvedShopId = null;
+    let resolvedShopDoc = null;
+    const now = new Date().toISOString();
+
     if (role === 'shopkeeper') {
-      const shopExists = await db.collection('shops').findOne({ shop_id: shopId });
-      if (!shopExists) {
-        return { status: 400, body: { ok: false, error: 'Selected store was not found.' } };
+      if (storeName) {
+        if (storeName.length < 2) {
+          return { status: 400, body: { ok: false, error: 'Store name must be at least 2 characters.' } };
+        }
+        const allShops = await db
+          .collection('shops')
+          .find({}, { projection: { shop_id: 1, _id: 0 } })
+          .toArray();
+        let maxNum = 8;
+        allShops.forEach((s) => {
+          const m = String(s.shop_id || '').match(/^SHOP-(\d+)$/i);
+          if (m) {
+            const n = Number(m[1]);
+            if (Number.isFinite(n) && n > maxNum) maxNum = n;
+          }
+        });
+        const newShopId = `SHOP-${String(maxNum + 1).padStart(3, '0')}`;
+        resolvedShopDoc = {
+          shop_id: newShopId,
+          name: storeName,
+          owner: name,
+          area: storeArea || 'Local Store Area',
+          created_by: username,
+          created_at: now,
+          updated_at: now,
+        };
+        await db.collection('shops').insertOne({ ...resolvedShopDoc });
+        resolvedShopId = newShopId;
+      } else if (requestedShopId) {
+        const shopExists = await db
+          .collection('shops')
+          .findOne({ shop_id: requestedShopId }, { projection: { _id: 0 } });
+        if (!shopExists) {
+          return { status: 400, body: { ok: false, error: 'Selected store was not found.' } };
+        }
+        resolvedShopId = requestedShopId;
+        resolvedShopDoc = shopExists;
+      } else {
+        return { status: 400, body: { ok: false, error: 'Please enter your Store Name to register.' } };
       }
-      resolvedShopId = shopId;
     }
 
-    const now = new Date().toISOString();
     const newUser = {
       user_id: `USR-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
       username,
@@ -305,6 +350,7 @@ export async function handleSignUp(payload, clientKey = 'global') {
         ok: true,
         token,
         user: sanitizeUser(newUser),
+        shop: resolvedShopDoc,
       },
     };
   } catch (err) {
@@ -423,12 +469,18 @@ export async function handleSignIn(payload, clientKey = 'global') {
 
     const refreshed = { ...userDoc, last_login_at: now };
     const token = signAuthToken(refreshed);
+    const shopDoc = refreshed.shop_id
+      ? await db
+          .collection('shops')
+          .findOne({ shop_id: refreshed.shop_id }, { projection: { _id: 0 } })
+      : null;
     return {
       status: 200,
       body: {
         ok: true,
         token,
         user: sanitizeUser(refreshed),
+        shop: shopDoc,
       },
     };
   } catch (err) {
@@ -531,7 +583,18 @@ export async function handleGetMe(req) {
   if (!auth.authenticated) {
     return { status: auth.status, body: { ok: false, error: auth.error } };
   }
-  return { status: 200, body: { ok: true, user: auth.user } };
+  let shopDoc = null;
+  if (auth.user?.shop_id) {
+    try {
+      const db = await getDb();
+      shopDoc = await db
+        .collection('shops')
+        .findOne({ shop_id: auth.user.shop_id }, { projection: { _id: 0 } });
+    } catch {
+      shopDoc = null;
+    }
+  }
+  return { status: 200, body: { ok: true, user: auth.user, shop: shopDoc } };
 }
 
 export async function handleLogout(req) {

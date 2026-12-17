@@ -84,6 +84,9 @@ export default function LoginView() {
 
   // Sign Up state
   const [signupRole, setSignupRole] = useState('shopkeeper');
+  const [storeMode, setStoreMode] = useState('new'); // 'new' (create own store) | 'existing'
+  const [signupStoreName, setSignupStoreName] = useState('');
+  const [signupStoreArea, setSignupStoreArea] = useState('');
   const [signupShopId, setSignupShopId] = useState(
     workflowConfig?.users?.defaultShopId || 'SHOP-001'
   );
@@ -137,6 +140,11 @@ export default function LoginView() {
       return;
     }
 
+    if (signupRole === 'shopkeeper' && storeMode === 'new' && signupStoreName.trim().length < 2) {
+      setAuthError('Please enter your Store Name (at least 2 characters).');
+      return;
+    }
+
     setAuthBusy(true);
     try {
       await signUpWithMongo({
@@ -146,7 +154,9 @@ export default function LoginView() {
         phone: signupPhone.trim(),
         password: signupPassword,
         role: signupRole,
-        shop_id: signupRole === 'shopkeeper' ? signupShopId : null,
+        store_name: signupRole === 'shopkeeper' && storeMode === 'new' ? signupStoreName.trim() : '',
+        store_area: signupRole === 'shopkeeper' && storeMode === 'new' ? signupStoreArea.trim() : '',
+        shop_id: signupRole === 'shopkeeper' && storeMode === 'existing' ? signupShopId : null,
       });
     } catch (err) {
       setAuthError(err?.message || 'Unable to create account. Please try again.');
@@ -528,26 +538,97 @@ export default function LoginView() {
                   </div>
 
                   {signupRole === 'shopkeeper' && (
-                    <div>
-                      <label
-                        htmlFor="signup-shop"
-                        style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '4px' }}
+                    <div
+                      style={{
+                        background: 'var(--bg-subtle)',
+                        border: '1px solid var(--border-light)',
+                        borderRadius: '10px',
+                        padding: '10px 12px',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          marginBottom: '6px',
+                          gap: '8px',
+                        }}
                       >
-                        Assigned Store
-                      </label>
-                      <select
-                        id="signup-shop"
-                        className="select-input"
-                        style={{ width: '100%' }}
-                        value={signupShopId}
-                        onChange={(e) => setSignupShopId(e.target.value)}
-                      >
-                        {shops.map((s) => (
-                          <option key={s.shop_id} value={s.shop_id}>
-                            {s.name}
-                          </option>
-                        ))}
-                      </select>
+                        <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                          {storeMode === 'new' ? 'Your Store Details' : 'Select Existing Store'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setStoreMode((m) => (m === 'new' ? 'existing' : 'new'))}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            padding: 0,
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            color: '#0f4630',
+                            textDecoration: 'underline',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {storeMode === 'new' ? 'Link to existing store?' : 'Register a new store'}
+                        </button>
+                      </div>
+
+                      {storeMode === 'new' ? (
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                          <div>
+                            <label
+                              htmlFor="signup-store-name"
+                              style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '4px' }}
+                            >
+                              Store Name
+                            </label>
+                            <input
+                              id="signup-store-name"
+                              className="text-input"
+                              style={{ width: '100%' }}
+                              value={signupStoreName}
+                              onChange={(e) => setSignupStoreName(e.target.value)}
+                              placeholder="e.g., Sri Balaji Kirana"
+                              required
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="signup-store-area"
+                              style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '4px' }}
+                            >
+                              Store Location / Area
+                            </label>
+                            <input
+                              id="signup-store-area"
+                              className="text-input"
+                              style={{ width: '100%' }}
+                              value={signupStoreArea}
+                              onChange={(e) => setSignupStoreArea(e.target.value)}
+                              placeholder="e.g., Indiranagar, Bengaluru"
+                              required
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <select
+                          id="signup-shop"
+                          aria-label="Existing Store"
+                          className="select-input"
+                          style={{ width: '100%' }}
+                          value={signupShopId}
+                          onChange={(e) => setSignupShopId(e.target.value)}
+                        >
+                          {shops.map((s) => (
+                            <option key={s.shop_id} value={s.shop_id}>
+                              {s.name} ({s.area})
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </div>
                   )}
 

@@ -272,7 +272,7 @@ export async function mongoFetchMe() {
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Session expired');
   }
-  return data.user;
+  return { user: data.user, shop: data.shop || null };
 }
 
 export async function mongoLogout() {
