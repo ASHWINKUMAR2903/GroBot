@@ -9,6 +9,13 @@ import {
   handleSyncAwsEvents,
   handleNotifyFaults,
 } from '../dbHandlers.js';
+import {
+  handleSignUp,
+  handleSignIn,
+  handleGetMe,
+  handleLogout,
+  handleListUsers,
+} from '../auth.js';
 
 async function readJsonBody(req) {
   if (req.body && typeof req.body === 'object') return req.body;
@@ -64,16 +71,50 @@ export default async function handler(req, res) {
       return;
     }
 
+    if (method === 'POST' && subPath === 'auth/signup') {
+      const body = await readJsonBody(req);
+      const ip = req.headers['x-forwarded-for'] || 'vercel';
+      const out = await handleSignUp(body, String(ip));
+      res.status(out.status).json(out.body);
+      return;
+    }
+
+    if (method === 'POST' && subPath === 'auth/signin') {
+      const body = await readJsonBody(req);
+      const ip = req.headers['x-forwarded-for'] || 'vercel';
+      const out = await handleSignIn(body, String(ip));
+      res.status(out.status).json(out.body);
+      return;
+    }
+
+    if (method === 'GET' && subPath === 'auth/me') {
+      const out = await handleGetMe(req);
+      res.status(out.status).json(out.body);
+      return;
+    }
+
+    if (method === 'POST' && subPath === 'auth/logout') {
+      const out = await handleLogout(req);
+      res.status(out.status).json(out.body);
+      return;
+    }
+
+    if (method === 'GET' && subPath === 'auth/users') {
+      const out = await handleListUsers(req);
+      res.status(out.status).json(out.body);
+      return;
+    }
+
     if (method === 'POST' && subPath === 'reviews') {
       const body = await readJsonBody(req);
-      const out = await handleSaveReview(body);
+      const out = await handleSaveReview(body, req);
       res.status(out.status).json(out.body);
       return;
     }
 
     if (method === 'POST' && subPath === 'tickets') {
       const body = await readJsonBody(req);
-      const out = await handleCreateTicket(body);
+      const out = await handleCreateTicket(body, req);
       res.status(out.status).json(out.body);
       return;
     }
@@ -81,7 +122,7 @@ export default async function handler(req, res) {
     if (method === 'PATCH' && subPath.startsWith('tickets/')) {
       const ticketId = decodeURIComponent(subPath.slice('tickets/'.length));
       const body = await readJsonBody(req);
-      const out = await handleUpdateTicket(ticketId, body);
+      const out = await handleUpdateTicket(ticketId, body, req);
       res.status(out.status).json(out.body);
       return;
     }

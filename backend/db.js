@@ -1,4 +1,5 @@
 import { MongoClient } from 'mongodb';
+import { hashPassword, getPermissionsForRole } from './auth.js';
 
 const DEFAULT_SHOPS = [
   { shop_id: 'SHOP-001', name: 'Lakshmi Kirana & General Store', owner: 'Ramesh Nair', area: 'Indiranagar Cluster' },
@@ -37,6 +38,8 @@ export async function getDb() {
     await Promise.all([
       db.collection('shops').createIndex({ shop_id: 1 }, { unique: true }),
       db.collection('users').createIndex({ username: 1 }, { unique: true }),
+      db.collection('users').createIndex({ email: 1 }, { unique: true, sparse: true }),
+      db.collection('revoked_tokens').createIndex({ jti: 1 }, { unique: true }),
       db.collection('event_reviews').createIndex({ event_id: 1 }, { unique: true }),
       db.collection('fault_tickets').createIndex({ ticket_id: 1 }, { unique: true }),
       db.collection('pest_events').createIndex({ event_id: 1 }, { unique: true }),
@@ -54,29 +57,41 @@ export async function getDb() {
         .catch(() => {});
     }
 
-    // Seed default role users from .env if empty
+    // Seed default role users from .env if empty (with hashed default password)
     const userCount = await db.collection('users').countDocuments();
     if (userCount === 0) {
       const now = new Date().toISOString();
+      const defaultPwdHash = hashPassword(process.env.DEFAULT_SEED_PASSWORD || 'Grobot@123');
       const seedUsers = [
         {
+          user_id: 'USR-ADMIN-01',
           username: process.env.ADMIN_USERNAME || 'admin',
           name: process.env.ADMIN_NAME || 'Shubham Negi',
           email: process.env.ADMIN_EMAIL || 'admin@grobot.retail',
           role: 'admin',
           shop_id: null,
+          permissions: getPermissionsForRole('admin'),
+          password_hash: defaultPwdHash,
+          is_active: true,
+          created_at: now,
           updated_at: now,
         },
         {
+          user_id: 'USR-TECH-01',
           username: 'tech01',
           name: process.env.DEFAULT_TECHNICIAN_NAME || 'Karthik Rao (Tech-01)',
           email: process.env.DEFAULT_TECHNICIAN_EMAIL || 'tech01@grobot.retail',
           phone: process.env.DEFAULT_TECHNICIAN_PHONE || '',
           role: 'technician',
           shop_id: null,
+          permissions: getPermissionsForRole('technician'),
+          password_hash: defaultPwdHash,
+          is_active: true,
+          created_at: now,
           updated_at: now,
         },
         ...DEFAULT_SHOPS.map((s) => ({
+          user_id: `USR-${s.shop_id}`,
           username: s.shop_id.toLowerCase(),
           name:
             s.shop_id === (process.env.DEFAULT_SHOP_ID || 'SHOP-001')
@@ -88,6 +103,10 @@ export async function getDb() {
               : `${s.shop_id.toLowerCase()}@grobot.retail`,
           role: 'shopkeeper',
           shop_id: s.shop_id,
+          permissions: getPermissionsForRole('shopkeeper'),
+          password_hash: defaultPwdHash,
+          is_active: true,
+          created_at: now,
           updated_at: now,
         })),
       ];

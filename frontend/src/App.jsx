@@ -6,7 +6,19 @@ import AdminPortal from './portals/AdminPortal';
 import TechnicianPortal from './portals/TechnicianPortal';
 
 function GrobotRouter() {
-  const { user } = useGrobot();
+  const { user, authChecking } = useGrobot();
+
+  if (authChecking) {
+    return (
+      <div className="login-page">
+        <div className="card" style={{ padding: '28px 36px', textAlign: 'center' }}>
+          <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--grobot-forest)' }}>
+            Verifying secure session...
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!user) {
     return <LoginView />;

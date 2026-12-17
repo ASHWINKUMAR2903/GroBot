@@ -12,6 +12,13 @@ import {
   updateMongoTicket,
   syncMongoAwsSnapshot,
   notifyTechnicianFaults,
+  mongoSignIn,
+  mongoSignUp,
+  mongoFetchMe,
+  mongoLogout,
+  getStoredAuthToken,
+  setStoredAuthToken,
+  setDemoModeActive,
 } from '../services/grobotApi';
 
 const REVIEW_STORAGE_KEY = 'grobot_local_reviews_v3';
@@ -179,6 +186,7 @@ function mapCloudFaultToTicket(f, shops) {
 
 export function GrobotProvider({ children }) {
   const [user, setUser] = useState(null);
+  const [authChecking, setAuthChecking] = useState(() => Boolean(getStoredAuthToken()));
   const [shops, setShops] = useState(() =>
     SHOP_DIRECTORY.map((s) => ({
       ...s,
@@ -526,12 +534,121 @@ export function GrobotProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    syncCloudData({ shopId: null, days: 'all' });
+    let active = true;
+    const restoreSession = async () => {
+      const token = getStoredAuthToken();
+      if (token) {
+        try {
+          const me = await mongoFetchMe();
+          if (active && me) {
+            setDemoModeActive(false);
+            const restored = {
+              role: me.role,
+              name: me.name,
+              username: me.username,
+              email: me.email,
+              shopId: me.shop_id || 'SHOP-001',
+              permissions: me.permissions || [],
+              mode: 'mongo',
+            };
+            setUser(restored);
+            await syncCloudData({
+              shopId: restored.role === 'shopkeeper' ? restored.shopId : null,
+              days: 'all',
+            });
+            if (active) setAuthChecking(false);
+            return;
+          }
+        } catch {
+          setStoredAuthToken('');
+        }
+      }
+      if (active) setAuthChecking(false);
+      await syncCloudData({ shopId: null, days: 'all' });
+    };
+    restoreSession();
+    return () => {
+      active = false;
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const ROLE_PERMISSIONS_MAP = {
+    admin: [
+      'view_all_shops',
+      'manage_users',
+      'manage_shops',
+      'view_cloud_logs',
+      'review_sightings',
+      'manage_tickets',
+      'create_ticket',
+      'resolve_tickets',
+      'run_diagnostics',
+      'switch_portal',
+    ],
+    shopkeeper: ['view_own_shop', 'review_sightings', 'view_equipment', 'create_ticket'],
+    technician: ['view_faults', 'view_equipment', 'run_diagnostics', 'resolve_tickets', 'create_ticket'],
+  };
+
+  const hasPermission = (permission) => {
+    if (!user) return false;
+    const perms = user.permissions || ROLE_PERMISSIONS_MAP[user.role] || [];
+    return perms.includes(permission);
+  };
+
+  const signInWithMongo = async ({ identifier, password }) => {
+    const res = await mongoSignIn({ identifier, password });
+    setStoredAuthToken(res.token);
+    setDemoModeActive(false);
+    const signedUser = {
+      role: res.user.role,
+      name: res.user.name,
+      username: res.user.username,
+      email: res.user.email,
+      shopId: res.user.shop_id || 'SHOP-001',
+      permissions: res.user.permissions || ROLE_PERMISSIONS_MAP[res.user.role] || [],
+      mode: 'mongo',
+    };
+    setUser(signedUser);
+    await syncCloudData({
+      shopId: signedUser.role === 'shopkeeper' ? signedUser.shopId : null,
+      days: 'all',
+    });
+    return signedUser;
+  };
+
+  const signUpWithMongo = async ({ name, username, email, password, role, shop_id, phone }) => {
+    const res = await mongoSignUp({ name, username, email, password, role, shop_id, phone });
+    setStoredAuthToken(res.token);
+    setDemoModeActive(false);
+    const createdUser = {
+      role: res.user.role,
+      name: res.user.name,
+      username: res.user.username,
+      email: res.user.email,
+      shopId: res.user.shop_id || 'SHOP-001',
+      permissions: res.user.permissions || ROLE_PERMISSIONS_MAP[res.user.role] || [],
+      mode: 'mongo',
+    };
+    setUser(createdUser);
+    await syncCloudData({
+      shopId: createdUser.role === 'shopkeeper' ? createdUser.shopId : null,
+      days: 'all',
+    });
+    return createdUser;
+  };
+
+  // Demo fallback login (used when user opens Demo Portal in the corner or when login fails)
   const login = async ({ role, name, shopId }) => {
     const chosenShop = shopId || 'SHOP-001';
-    setUser({ role, name, shopId: chosenShop, mode: 'cloud' });
+    setStoredAuthToken('');
+    setDemoModeActive(true);
+    setUser({
+      role,
+      name,
+      shopId: chosenShop,
+      permissions: ROLE_PERMISSIONS_MAP[role] || [],
+      mode: 'demo',
+    });
     await syncCloudData({
       shopId: role === 'shopkeeper' ? chosenShop : null,
       days: 'all',
@@ -547,11 +664,22 @@ export function GrobotProvider({ children }) {
         ? 'technician'
         : 'shopkeeper';
     const shopId = me?.shop_id || (Array.isArray(me?.shop_ids) && me.shop_ids[0]) || 'SHOP-001';
-    setUser({ role, name: me?.username || username, shopId, mode: 'cloud' });
+    setStoredAuthToken('');
+    setDemoModeActive(true);
+    setUser({
+      role,
+      name: me?.username || username,
+      shopId,
+      permissions: ROLE_PERMISSIONS_MAP[role] || [],
+      mode: 'cloud',
+    });
     await syncCloudData({ shopId: role === 'shopkeeper' ? shopId : null, days: 'all' });
   };
 
   const logout = () => {
+    mongoLogout();
+    setStoredAuthToken('');
+    setDemoModeActive(false);
     awsSessionLogout();
     setUser(null);
   };
@@ -569,8 +697,10 @@ export function GrobotProvider({ children }) {
   };
 
   const updateEventReview = (eventId, reviewStatus) => {
+    if (!hasPermission('review_sightings')) return;
     const norm = normalizeReviewStatus(reviewStatus);
     const evObj = events.find((e) => e.event_id === eventId);
+    if (user?.role === 'shopkeeper' && evObj?.shop_id && evObj.shop_id !== user.shopId) return;
     setReviewOverrides((prev) => ({ ...prev, [eventId]: norm }));
     setEvents((prev) =>
       prev.map((ev) => (ev.event_id === eventId ? { ...ev, review_status: norm } : ev))
@@ -746,11 +876,15 @@ export function GrobotProvider({ children }) {
     <GrobotContext.Provider
       value={{
         user,
+        authChecking,
+        hasPermission,
         cloudState,
         workflowConfig,
         syncCloudData,
         ensureEventImage,
         preloadShopImages,
+        signInWithMongo,
+        signUpWithMongo,
         login,
         loginWithAwsCredentials,
         logout,

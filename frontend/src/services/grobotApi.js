@@ -183,6 +183,114 @@ export async function awsSessionLogout() {
 
 // --- Node.js + MongoDB Backend Client ---
 
+const AUTH_TOKEN_KEY = 'grobot_auth_token_v1';
+const DEMO_MODE_KEY = 'grobot_demo_mode_v1';
+
+export function getStoredAuthToken() {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredAuthToken(token) {
+  try {
+    if (token) localStorage.setItem(AUTH_TOKEN_KEY, token);
+    else localStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function setDemoModeActive(active) {
+  try {
+    if (active) sessionStorage.setItem(DEMO_MODE_KEY, '1');
+    else sessionStorage.removeItem(DEMO_MODE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function getDemoModeActive() {
+  try {
+    return sessionStorage.getItem(DEMO_MODE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function getAuthHeaders() {
+  const headers = { 'Content-Type': 'application/json' };
+  const token = getStoredAuthToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  } else if (getDemoModeActive()) {
+    headers['x-grobot-demo'] = 'true';
+  }
+  return headers;
+}
+
+export async function mongoSignUp(payload) {
+  const res = await fetch(`${DB_PROXY}/auth/signup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    const err = new Error(data.error || `Sign up failed (HTTP ${res.status})`);
+    err.mongoUnavailable = Boolean(data.mongoUnavailable || res.status === 503);
+    throw err;
+  }
+  return data;
+}
+
+export async function mongoSignIn({ identifier, password }) {
+  const res = await fetch(`${DB_PROXY}/auth/signin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier, password }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    const err = new Error(data.error || `Sign in failed (HTTP ${res.status})`);
+    err.mongoUnavailable = Boolean(data.mongoUnavailable || res.status === 503);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function mongoFetchMe() {
+  const token = getStoredAuthToken();
+  if (!token) return null;
+  const res = await fetch(`${DB_PROXY}/auth/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Session expired');
+  }
+  return data.user;
+}
+
+export async function mongoLogout() {
+  const token = getStoredAuthToken();
+  if (!token) return;
+  await fetch(`${DB_PROXY}/auth/logout`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  }).catch(() => {});
+}
+
+export async function mongoListUsers() {
+  const res = await fetch(`${DB_PROXY}/auth/users`, {
+    headers: getAuthHeaders(),
+  });
+  return res.json();
+}
+
 export async function fetchWorkflowConfig() {
   const res = await fetch(`${DB_PROXY}/config`);
   return res.json();
@@ -195,20 +303,24 @@ export async function fetchMongoHealth() {
 
 export async function fetchMongoState(shopId = null) {
   const qs = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : '';
-  const res = await fetch(`${DB_PROXY}/state${qs}`);
+  const res = await fetch(`${DB_PROXY}/state${qs}`, {
+    headers: getAuthHeaders(),
+  });
   return res.json();
 }
 
 export async function fetchMongoBootstrap(shopId = null) {
   const qs = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : '';
-  const res = await fetch(`${DB_PROXY}/bootstrap${qs}`);
+  const res = await fetch(`${DB_PROXY}/bootstrap${qs}`, {
+    headers: getAuthHeaders(),
+  });
   return res.json();
 }
 
 export async function saveMongoReview({ event_id, shop_id, review_status, updated_by }) {
   const res = await fetch(`${DB_PROXY}/reviews`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders(),
     body: JSON.stringify({ event_id, shop_id, review_status, updated_by }),
   });
   return res.json();
@@ -217,7 +329,7 @@ export async function saveMongoReview({ event_id, shop_id, review_status, update
 export async function createMongoTicket(ticket) {
   const res = await fetch(`${DB_PROXY}/tickets`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders(),
     body: JSON.stringify(ticket),
   });
   return res.json();
@@ -226,7 +338,7 @@ export async function createMongoTicket(ticket) {
 export async function updateMongoTicket(ticketId, patch) {
   const res = await fetch(`${DB_PROXY}/tickets/${encodeURIComponent(ticketId)}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders(),
     body: JSON.stringify(patch),
   });
   return res.json();

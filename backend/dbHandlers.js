@@ -1,5 +1,23 @@
 import { getDb } from './db.js';
 import { getMailerStatus, sendTechnicianFaultEmail } from './mailer.js';
+import { authenticateRequest, authorizeAction, extractBearerToken } from './auth.js';
+
+async function checkMutationAuth(req, requiredPermission, targetShopId = null) {
+  if (!req) return { allowed: true, user: null };
+  const hasBearer = Boolean(extractBearerToken(req));
+  const isDemoHeader = String(req?.headers?.['x-grobot-demo'] || '').toLowerCase() === 'true';
+
+  if (!hasBearer && isDemoHeader) {
+    return { allowed: true, demo: true, user: null };
+  }
+
+  const auth = await authenticateRequest(req);
+  const authz = authorizeAction(auth, requiredPermission, targetShopId);
+  if (!authz.authorized) {
+    return { allowed: false, status: authz.status, error: authz.error };
+  }
+  return { allowed: true, user: authz.user };
+}
 
 export function handleGetConfig() {
   return {
@@ -158,18 +176,22 @@ export async function handleBootstrapFromMongo(shopId) {
   }
 }
 
-export async function handleSaveReview(payload) {
+export async function handleSaveReview(payload, req = null) {
   const { event_id, shop_id, review_status, updated_by } = payload || {};
   if (!event_id || !review_status) {
     return { status: 400, body: { ok: false, error: 'event_id and review_status are required' } };
+  }
+  const guard = await checkMutationAuth(req, 'review_sightings', shop_id || null);
+  if (!guard.allowed) {
+    return { status: guard.status, body: { ok: false, error: guard.error } };
   }
   try {
     const db = await getDb();
     const doc = {
       event_id,
-      shop_id: shop_id || null,
+      shop_id: guard.user?.role === 'shopkeeper' ? guard.user.shop_id : shop_id || null,
       review_status,
-      updated_by: updated_by || 'shopkeeper',
+      updated_by: guard.user?.name || updated_by || 'shopkeeper',
       updated_at: new Date().toISOString(),
     };
     await db
@@ -228,11 +250,16 @@ function buildTicketDocument(payload) {
   };
 }
 
-export async function handleCreateTicket(payload) {
+export async function handleCreateTicket(payload, req = null) {
   const { shop_id, device_id, title } = payload || {};
 
   if (!shop_id || !device_id || !title) {
     return { status: 400, body: { ok: false, error: 'shop_id, device_id and title are required' } };
+  }
+
+  const guard = await checkMutationAuth(req, 'create_ticket', shop_id);
+  if (!guard.allowed) {
+    return { status: guard.status, body: { ok: false, error: guard.error } };
   }
 
   const doc = buildTicketDocument(payload);
@@ -283,9 +310,14 @@ export async function handleCreateTicket(payload) {
   };
 }
 
-export async function handleUpdateTicket(ticketId, payload) {
+export async function handleUpdateTicket(ticketId, payload, req = null) {
   if (!ticketId) {
     return { status: 400, body: { ok: false, error: 'ticketId is required' } };
+  }
+  const requiredPerm = payload?.status !== undefined ? 'resolve_tickets' : 'run_diagnostics';
+  const guard = await checkMutationAuth(req, requiredPerm, payload?.shop_id || null);
+  if (!guard.allowed) {
+    return { status: guard.status, body: { ok: false, error: guard.error } };
   }
   try {
     const db = await getDb();

@@ -13,6 +13,13 @@ import {
   handleSyncAwsEvents,
   handleNotifyFaults,
 } from './dbHandlers.js';
+import {
+  handleSignUp,
+  handleSignIn,
+  handleGetMe,
+  handleLogout,
+  handleListUsers,
+} from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, '.env') });
@@ -44,7 +51,10 @@ app.use((req, res, next) => {
   }
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-grobot-proxy-sid');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-grobot-proxy-sid, x-grobot-demo');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   if (req.method === 'OPTIONS') {
     res.status(204).end();
     return;
@@ -92,18 +102,45 @@ dbRouter.get('/bootstrap', async (req, res) => {
   res.status(out.status).json(out.body);
 });
 
+dbRouter.post('/auth/signup', async (req, res) => {
+  const ip = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'global';
+  const out = await handleSignUp(req.body, String(ip));
+  res.status(out.status).json(out.body);
+});
+
+dbRouter.post('/auth/signin', async (req, res) => {
+  const ip = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'global';
+  const out = await handleSignIn(req.body, String(ip));
+  res.status(out.status).json(out.body);
+});
+
+dbRouter.get('/auth/me', async (req, res) => {
+  const out = await handleGetMe(req);
+  res.status(out.status).json(out.body);
+});
+
+dbRouter.post('/auth/logout', async (req, res) => {
+  const out = await handleLogout(req);
+  res.status(out.status).json(out.body);
+});
+
+dbRouter.get('/auth/users', async (req, res) => {
+  const out = await handleListUsers(req);
+  res.status(out.status).json(out.body);
+});
+
 dbRouter.post('/reviews', async (req, res) => {
-  const out = await handleSaveReview(req.body);
+  const out = await handleSaveReview(req.body, req);
   res.status(out.status).json(out.body);
 });
 
 dbRouter.post('/tickets', async (req, res) => {
-  const out = await handleCreateTicket(req.body);
+  const out = await handleCreateTicket(req.body, req);
   res.status(out.status).json(out.body);
 });
 
 dbRouter.patch('/tickets/:ticketId', async (req, res) => {
-  const out = await handleUpdateTicket(decodeURIComponent(req.params.ticketId), req.body);
+  const out = await handleUpdateTicket(decodeURIComponent(req.params.ticketId), req.body, req);
   res.status(out.status).json(out.body);
 });
 

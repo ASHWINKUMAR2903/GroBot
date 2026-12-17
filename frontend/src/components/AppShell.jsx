@@ -105,8 +105,10 @@ export default function AppShell({
             );
           })}
 
-          {/* Hide Admin & Technician switching options from Shopkeeper accounts */}
-          {!desktopCollapsed && user?.role !== 'shopkeeper' && (
+          {/* Switch Portal: available only to Admins or non-shopkeepers in Demo mode */}
+          {!desktopCollapsed &&
+            (user?.permissions?.includes('switch_portal') ||
+              (user?.mode === 'demo' && user?.role !== 'shopkeeper')) && (
             <>
               <div className="nav-section-title" style={{ marginTop: '14px' }}>
                 Switch Portal
