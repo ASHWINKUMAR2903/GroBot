@@ -365,6 +365,19 @@ export async function handleSignUp(payload, clientKey = 'global') {
   }
 }
 
+export function demoEnabled() {
+  return process.env.GROBOT_SHOP_DEMO === '1' &&
+    process.env.MONGODB_DB === 'grobot_shop_demo' &&
+    (process.env.VERCEL_ENV ? process.env.VERCEL_ENV === 'preview' || process.env.VERCEL_ENV === 'development'
+      : process.env.NODE_ENV !== 'production');
+}
+
+function enabledAccount(account) {
+  return !account.demo_only || (demoEnabled() && account.role === 'shopkeeper' &&
+    /^SHOP-00[1-8]$/.test(account.shop_id) &&
+    account.username === 'shop' + Number(account.shop_id.slice(-3)));
+}
+
 export async function handleSignIn(payload, clientKey = 'global') {
   const rate = checkAuthRateLimit(`signin:${clientKey}`);
   if (!rate.allowed) {
@@ -394,6 +407,13 @@ export async function handleSignIn(payload, clientKey = 'global') {
       return { status: 401, body: { ok: false, error: 'Invalid username/email or password.' } };
     }
 
+    // Selection is a consistency check. Permissions always come from the account.
+    if (!enabledAccount(userDoc) ||
+        (payload.role != null && payload.role !== userDoc.role) ||
+        (payload.shop_id != null && payload.shop_id !== userDoc.shop_id) ||
+        (userDoc.demo_only && (payload.role !== 'shopkeeper' || payload.shop_id !== userDoc.shop_id))) {
+      return { status: 401, body: { ok: false, error: 'Check the selected role, store and credentials.' } };
+    }
     if (userDoc.is_active === false) {
       return { status: 403, body: { ok: false, error: 'This account has been deactivated.' } };
     }
@@ -516,7 +536,7 @@ export async function authenticateRequest(req, { requireMongoLookup = true } = {
     if (!userDoc) {
       return { authenticated: false, status: 401, error: 'User account not found.' };
     }
-    if ((decoded.version || 0) !== (userDoc.session_version || 0) || decoded.sub !== (userDoc.user_id || userDoc.username)) {
+    if (!enabledAccount(userDoc) || (decoded.version || 0) !== (userDoc.session_version || 0) || decoded.sub !== (userDoc.user_id || userDoc.username)) {
       return { authenticated: false, status: 401, error: 'Session expired.' };
     }
     if (userDoc.is_active === false) {

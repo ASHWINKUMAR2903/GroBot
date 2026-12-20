@@ -38,3 +38,38 @@ for (const {shop_id,password} of creds) {
 }
 assert.equal((await authorize({headers:{'x-grobot-demo':'true'}},'db','state',new URLSearchParams())).status,401);
 console.log('PASS eight accounts, login, restore, disabled old sessions, shop isolation, demo rejection');
+
+// Only the isolated demo database may use the temporary per-store credentials.
+const { demoShops } = await import(asModule(source('demo-shops.mjs')
+  .replace('./db.js', dbPath).replace('./auth.js', authPath)));
+process.env.VERCEL_ENV = 'preview';
+process.env.GROBOT_SHOP_DEMO = '1';
+process.env.MONGODB_DB = 'grobot_db';
+await assert.rejects(demoShops(users, true));
+rows.length = 0;
+users.find = () => ({ toArray: async () => rows });
+users.createIndex = async () => {};
+process.env.MONGODB_DB = 'grobot_shop_demo';
+await demoShops(users);
+assert.equal(rows.length, 0);
+await demoShops(users, true);
+assert.equal(rows.length, 8);
+for (let i = 1; i <= 8; i++) {
+  const id = 'shop' + i;
+  const shop_id = 'SHOP-00' + i;
+  const credentials = { role: 'shopkeeper', shop_id, identifier: id, password: id };
+  const signIn = body => auth.handleSignIn(body, id);
+  const response = await signIn(credentials);
+  assert.equal(response.status, 200);
+  assert.equal(response.body.user.shop_id, shop_id);
+  assert.equal((await signIn({ ...credentials, password: 'wrong' })).status, 401);
+  assert.equal((await signIn({ ...credentials, role: 'admin' })).status, 401);
+  assert.equal((await signIn({ ...credentials, shop_id: i === 1 ? 'SHOP-002' : 'SHOP-001' })).status, 401);
+  const req = { headers: { authorization: 'Bearer ' + response.body.token } };
+  assert.equal((await auth.handleGetMe(req)).status, 200);
+  process.env.VERCEL_ENV = 'production';
+  assert.equal((await signIn(credentials)).status, 401);
+  assert.equal((await auth.handleGetMe(req)).status, 401);
+  process.env.VERCEL_ENV = 'preview';
+}
+console.log('PASS eight demo sign-ins, store and role mismatch, invalid password, production lockout');

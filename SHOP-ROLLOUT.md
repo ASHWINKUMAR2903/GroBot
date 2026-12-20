@@ -32,3 +32,12 @@ The administrator receives a private file in their home directory. Secure it, ch
 2. Check reload, session expiry, network failure, manual refresh and logout. Check old image inspection and an ML score from the source record. Verify fault-marked and incorrect records stay out of charts.
 3. Verify administrator and technician workflows including notifications, snapshot sync and equipment reports. Measure live response times separately from local test counts.
 4. Roll out the matching builds together. If needed, roll both back together and keep the previous deployment private until access controls have been checked. Do not restore shared passwords.
+
+## Temporary shop demo
+
+Keep this preview behind access controls. Anyone who knows the ID pattern can use any of the eight demo accounts. Use an isolated MongoDB database, a separate session secret and demo data only. Keep real customer and Shop 1 camera data out of this environment. The server rejects demo users in production and when the flag is off.
+
+1. Configure the administrator shell and private demo backend with GROBOT_SHOP_DEMO=1, MONGODB_DB=grobot_shop_demo and a demo-only MONGODB_URI. Set a separate AUTH_JWT_SECRET on that backend. Use a local development server or access-restricted Vercel preview.
+2. Run `node backend/demo-shops.mjs` to inspect the plan. Run `node backend/demo-shops.mjs --apply` to create missing demo logins. Existing accounts are preserved. The normal provisioning utility is for the separate regular database.
+3. The shop sign-in request must include role shopkeeper, the selected shop_id (SHOP-001 through SHOP-008), identifier and password. Each numbered store uses its short lowercase ID for both fields. Staff continue to use their own accounts.
+4. Disable GROBOT_SHOP_DEMO after the demonstration and restart the backend. The next authenticated request rejects a previous demo session. Do not reuse demo passwords for real accounts.
