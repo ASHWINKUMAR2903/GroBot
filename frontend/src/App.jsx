@@ -6,7 +6,7 @@ import AdminPortal from './portals/AdminPortal';
 import TechnicianPortal from './portals/TechnicianPortal';
 
 function GrobotRouter() {
-  const { user, authChecking } = useGrobot();
+  const { user, authChecking, restoreError, logout } = useGrobot();
 
   if (authChecking) {
     return (
@@ -18,6 +18,15 @@ function GrobotRouter() {
         </div>
       </div>
     );
+  }
+
+  if (restoreError) {
+    return <main className="shop-login"><section className="card" role="alert">
+      <h1>Couldn’t reconnect</h1>
+      <p>Your session is still saved. Check your connection and try again.</p>
+      <button onClick={() => window.location.reload()}>Retry</button>
+      <button onClick={logout}>Sign out</button>
+    </section></main>;
   }
 
   if (!user) {

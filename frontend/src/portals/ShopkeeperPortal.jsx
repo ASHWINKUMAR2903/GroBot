@@ -1,3 +1,4 @@
+import { confidenceText, captureSource } from '../utils/sighting';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard,
@@ -25,7 +26,6 @@ import {
   LayoutGrid,
   X,
   Clock,
-  Filter,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -145,6 +145,40 @@ function FaultNotice({ event }) {
   );
 }
 
+function LatestSighting({ event, inspect, review }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [event?.image_url]);
+  if (!event) return null;
+  const pest = PEST_META[event.pest_type]?.label || 'Pest';
+  return (
+    <section className="card latest-sighting">
+      <button className="latest-photo" onClick={inspect} aria-label="Inspect latest photo">
+        {event.image_url && !failed
+          ? <img src={event.image_url} alt={pest + ' in ' + event.location} referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+          : <span>{failed ? 'Photo unavailable' : 'Open photo'}</span>}
+      </button>
+      <div className="latest-copy">
+        <div className="row-label">
+          LATEST SIGHTING
+          <span className={'badge ' + (event.review_status === 'New' ? 'badge-warning' : getReviewBadgeClass(event.review_status))}>
+            {event.review_status === 'New' ? 'New sighting' : event.review_status}
+          </span>
+        </div>
+        <h2>{pest} in the {event.location.toLowerCase()}</h2>
+        <p>{event.location_detail && event.location_detail + ' · '}{formatIstDateTime(event.observed_at)} IST</p>
+        <FaultNotice event={event} />
+        <div className="score"><strong>{confidenceText(event)}</strong> ML confidence</div>
+        <p>Check the photo to confirm what the model detected.</p>
+        <div className="review-actions">
+          <button className="btn btn-primary" onClick={inspect}>Inspect photo</button>
+          <button className="btn btn-secondary" disabled={event.review_status === 'Checked'} onClick={() => review(event.event_id, 'Checked')}>Mark checked</button>
+          <button className="btn btn-secondary" disabled={event.review_status === 'Incorrect Detection'} onClick={() => review(event.event_id, 'Incorrect Detection')}>Incorrect detection</button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export default function ShopkeeperPortal() {
   const {
     user,
@@ -154,11 +188,22 @@ export default function ShopkeeperPortal() {
     shops,
     events,
     tickets,
+    reviewError,
     updateEventReview,
     createFaultTicket,
   } = useGrobot();
 
-  const [activeTab, setActiveTab] = useState('overview');
+  const tabKey = 'grobot:tab:' + user.shopId;
+  const [activeTab, setActiveTab] = useState(() => {
+    try {
+      const tab = sessionStorage.getItem(tabKey);
+      if (['overview', 'sightings', 'equipment'].includes(tab)) return tab;
+    } catch { /* Storage may be disabled. */ }
+    return 'sightings';
+  });
+  useEffect(() => {
+    try { sessionStorage.setItem(tabKey, activeTab); } catch { /* Keep tab in memory. */ }
+  }, [activeTab, tabKey]);
   const [headerRange, setHeaderRange] = useState('all');
 
   // Independent homepage card/graph filters
@@ -176,7 +221,7 @@ export default function ShopkeeperPortal() {
   const [historyHourFilter, setHistoryHourFilter] = useState(null);
   const [historyViewMode, setHistoryViewMode] = useState('list'); // 'list' | 'photo'
   const [historyPage, setHistoryPage] = useState(1);
-  const [showHistoryGraphs, setShowHistoryGraphs] = useState(true);
+  const [showHistoryGraphs, setShowHistoryGraphs] = useState(false);
   const [isSmallScreen, setIsSmallScreen] = useState(
     typeof window !== 'undefined' ? window.innerWidth <= 640 : false
   );
@@ -199,7 +244,7 @@ export default function ShopkeeperPortal() {
     description: '',
   });
 
-  const currentShop = shops.find((s) => s.shop_id === user.shopId) || shops[0];
+  const currentShop = shops.find((s) => s.shop_id === user.shopId) || { shop_id: user.shopId, name: user.shop?.name || user.shopId, devices: [] };
   const isInitialLoading = cloudState.loading && !cloudState.hasLoadedOnce;
 
   const shopAllEvents = useMemo(
@@ -209,20 +254,15 @@ export default function ShopkeeperPortal() {
 
   // Preserve captured evidence for review, even during an open device fault.
   const historySightings = useMemo(
-    () => shopAllEvents.filter((ev) => ev.status === 'PEST_DETECTED'),
+    () => shopAllEvents.filter((ev) => ev.status === 'PEST_DETECTED')
+      .sort((a, b) => Date.parse(b.observed_at) - Date.parse(a.observed_at)),
     [shopAllEvents]
   );
 
   // Fault flags still exclude these observations from the overview and charts.
   const verifiedPestSightings = useMemo(
-    () => historySightings.filter((ev) => !ev.suppressed_by_fault),
+    () => historySightings.filter((ev) => !ev.suppressed_by_fault && ev.review_status !== 'Incorrect Detection'),
     [historySightings]
-  );
-
-  // Separate No-Pest records so they are never mixed into Pest Sightings
-  const noPestRecords = useMemo(
-    () => shopAllEvents.filter((e) => e.status !== 'PEST_DETECTED'),
-    [shopAllEvents]
   );
 
   const anchorMs = useMemo(() => getReferenceAnchorMs(shopAllEvents), [shopAllEvents]);
@@ -259,7 +299,7 @@ export default function ShopkeeperPortal() {
   const affectedAreasData = useMemo(
     () =>
       buildAffectedAreasData(
-        verifiedPestSightings,
+        verifiedPestSightings.filter(ev => ev.trigger_source === 'PIR'),
         areaPeriod === 'all' ? headerRange : areaPeriod,
         anchorMs,
         cloudState.hasLoadedOnce
@@ -304,36 +344,6 @@ export default function ShopkeeperPortal() {
     const withCount = [...pestBreakdownCards].sort((a, b) => b.count - a.count);
     return withCount[0] && withCount[0].count > 0 ? withCount[0] : null;
   }, [pestBreakdownCards]);
-
-  const pestFreeAreas = useMemo(
-    () => affectedAreasData.filter((a) => a.count === 0),
-    [affectedAreasData]
-  );
-
-  const safeDaysSummary = useMemo(() => {
-    const monitoredZeroDays = pestTrendsData.filter((pt) => pt.current === 0).length;
-    return {
-      monitoredZeroDays,
-      totalBuckets: pestTrendsData.length,
-    };
-  }, [pestTrendsData]);
-
-  // No-Pest Detected green statistics chart series
-  const noPestChartData = useMemo(() => {
-    const dailyMap = new Map();
-    noPestRecords.forEach((ev) => {
-      const iso = ev.observed_at ? ev.observed_at.slice(0, 10) : null;
-      if (!iso) return;
-      dailyMap.set(iso, (dailyMap.get(iso) || 0) + 1);
-    });
-    return Array.from(dailyMap.entries())
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .slice(-7)
-      .map(([dateStr, count]) => ({
-        date: formatDayMonth(dateStr),
-        clearChecks: count,
-      }));
-  }, [noPestRecords]);
 
   // Recent 5 sightings on homepage
   const recentFiveSightings = useMemo(
@@ -497,17 +507,15 @@ export default function ShopkeeperPortal() {
 
   const handleOpenSightingModal = async (ev, listForNav = null) => {
     setGalleryModalList(listForNav);
-    setSelectedEvent(ev);
+    setSelectedEvent(events.find(item => item.event_id === ev.event_id) || ev);
     const enriched = await ensureEventImage(ev);
     if (enriched?.image_url) {
-      setSelectedEvent(enriched);
+      setSelectedEvent(prev => prev?.event_id === ev.event_id ? { ...prev, image_url: enriched.image_url } : prev);
     }
   };
 
   const handleHeaderRangeChange = (next) => {
     setHeaderRange(next);
-    const apiDays = next === 'today' || next === '7' ? '7' : next === '30' ? '30' : next === '90' ? '90' : 'all';
-    syncCloudData({ shopId: currentShop.shop_id, days: apiDays });
   };
 
   const handleReportIssue = (e) => {
@@ -546,6 +554,27 @@ export default function ShopkeeperPortal() {
         <option value="90">Last 90 Days</option>
         <option value="all">All Time</option>
       </select>
+    ) : activeTab === 'sightings' ? (
+      <div className="history-actions">
+        <span className="badge badge-sim">{user.shopId === 'SHOP-001' ? (filteredSightingHistory[0] ? captureSource(filteredSightingHistory[0]) : 'ESP32 camera') : 'Simulated captures'}</span>
+                <select
+                  aria-label="Filter History by Time Period"
+                  className="select-input"
+                  value={historyDateFilter}
+                  onChange={(e) => {
+                    setHistoryDateFilter(e.target.value);
+                    setHistoryPage(1);
+                  }}
+                >
+                  <option value="today">Today</option>
+                  <option value="yesterday">Yesterday</option>
+                  <option value="7">Last 7 Days</option>
+                  <option value="30">Last 30 Days</option>
+                  <option value="90">Last 90 Days</option>
+                  <option value="all">All Time</option>
+                  <option value="custom">Custom Date Range</option>
+                </select>
+      </div>
     ) : null;
 
   // Modal prev/next navigation helper
@@ -560,7 +589,7 @@ export default function ShopkeeperPortal() {
       activeTab={activeTab}
       onTabChange={setActiveTab}
       title={activeTab === 'overview' ? 'My Shop' : activeTab === 'sightings' ? 'Sighting History' : 'Equipment Status'}
-      subtitle={currentShop.name}
+      subtitle={currentShop.name + '  /  ' + user.shopId}
       topbarRight={topbarRight}
       onRetrySync={() => syncCloudData({ shopId: currentShop.shop_id, days: 'all', forceRefresh: true })}
     >
@@ -912,7 +941,7 @@ export default function ShopkeeperPortal() {
                             )}
                           </div>
                           <div style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '3px' }}>
-                            {formatIstDateTime(ev.observed_at)} IST
+                            {formatIstDateTime(ev.observed_at)} IST · ML confidence {confidenceText(ev)}
                             {ev.verified_product_damage ? ` · Possible affected product: ${ev.verified_product_damage}` : ''}
                           </div>
                         </div>
@@ -1094,348 +1123,17 @@ export default function ShopkeeperPortal() {
             </div>
           </div>
 
-          {/* 7. PEST-FREE STORE AREAS & SAFE DAYS (Meaningful clean-area summary) */}
-          <div className="card">
-            <div className="card-header">
-              <div>
-                <div className="card-title">Pest-Free Areas &amp; Clean Days</div>
-                <div className="card-desc">
-                  Store areas and time slots where no pests were spotted
-                </div>
-              </div>
-              <span className="badge badge-success">
-                {noPestChartData.length > 0
-                  ? `${noPestRecords.length} Safe Checks`
-                  : `${pestFreeAreas.length} of ${affectedAreasData.length} Safe Areas`}
-              </span>
-            </div>
-            {noPestChartData.length === 0 ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {pestFreeAreas.length > 0 ? (
-                  <div className="grid-4">
-                    {pestFreeAreas.map((areaObj) => (
-                      <div
-                        key={areaObj.area}
-                        style={{
-                          padding: '14px 16px',
-                          borderRadius: '10px',
-                          background: '#f0fdf4',
-                          border: '1px solid #bbf7d0',
-                          color: '#14532d',
-                        }}
-                      >
-                        <div style={{ fontWeight: 700, fontSize: '14px' }}>{areaObj.area}</div>
-                        <div style={{ fontSize: '12.5px', color: '#15803d', marginTop: '4px' }}>
-                          0 pests spotted in this period
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div
-                    style={{
-                      padding: '16px 18px',
-                      borderRadius: '10px',
-                      background: '#f0fdf4',
-                      border: '1px solid #bbf7d0',
-                      color: '#14532d',
-                      fontSize: '14px',
-                      fontWeight: 600,
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      flexWrap: 'wrap',
-                      gap: '10px',
-                    }}
-                  >
-                    <span>
-                      {safeDaysSummary.monitoredZeroDays > 0
-                        ? `${safeDaysSummary.monitoredZeroDays} out of ${safeDaysSummary.totalBuckets} monitored time slots had zero pest activity.`
-                        : 'All listed store areas recorded at least 1 sighting in the selected range. Choose Today or Last 7 Days above to view pest-free areas.'}
-                    </span>
-                    <span className="badge badge-success">All cameras actively watching</span>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div style={{ width: '100%', height: 220 }}>
-                <ResponsiveContainer>
-                  <BarChart data={noPestChartData} margin={{ top: 14, right: 20, left: 24, bottom: 32 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e5ece8" />
-                    <XAxis
-                      dataKey="date"
-                      tick={{ fontSize: 12 }}
-                      label={{
-                        value: 'Time Period',
-                        position: 'insideBottom',
-                        offset: -18,
-                        style: { textAnchor: 'middle' },
-                        fontSize: 12.5,
-                        fill: '#334155',
-                      }}
-                    />
-                    <YAxis
-                      width={50}
-                      allowDecimals={false}
-                      tick={{ fontSize: 12 }}
-                      label={{
-                        value: 'Clean Checks',
-                        angle: -90,
-                        position: 'insideLeft',
-                        offset: -4,
-                        style: { textAnchor: 'middle' },
-                        fontSize: 12.5,
-                        fill: '#334155',
-                      }}
-                    />
-                    <Tooltip />
-                    <Bar dataKey="clearChecks" name="No Pest Detected" fill="#16a34a" radius={[6, 6, 0, 0]} barSize={36} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </div>
         </>
       )}
 
       {/* TAB 2: SIGHTING HISTORY (Common Filters, Doughnut + Hourly Line, Inspection Progress, List/Photo View + Pagination) */}
       {!isInitialLoading && activeTab === 'sightings' && (
         <>
-          {/* 1. SIGHTING HISTORY HEADING + GRAPH COLLAPSE TOGGLE */}
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: '12px',
-            }}
-          >
-            <div>
-              <h2 style={{ fontSize: '20px', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
-                Sighting History ({filteredSightingHistory.length})
-              </h2>
-              <p style={{ fontSize: '13.5px', color: 'var(--text-secondary)', margin: '2px 0 0' }}>
-                Review detected pests here. Sightings flagged for a device fault are excluded from pest charts.
-              </p>
-            </div>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setShowHistoryGraphs((prev) => !prev)}
-            >
-              {showHistoryGraphs ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-              {showHistoryGraphs ? 'Hide Graphs' : 'Show Graphs'}
-            </button>
-          </div>
-
-          {/* 2. COMMON FILTERS */}
-          <div className="card" style={{ padding: '16px 20px' }}>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '12px',
-                flexWrap: 'wrap',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', flex: 1 }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '13px', fontWeight: 700, color: 'var(--text-secondary)', marginRight: '4px' }}>
-                  <Filter size={14} />
-                  Filters:
-                </span>
-                <select
-                  aria-label="Filter History by Pest Type"
-                  className="select-input"
-                  value={historyPestFilter}
-                  onChange={(e) => {
-                    setHistoryPestFilter(e.target.value);
-                    setHistoryPage(1);
-                  }}
-                >
-                  <option value="ALL">All Pest Types</option>
-                  {Object.entries(PEST_META).map(([k, m]) => (
-                    <option key={k} value={k}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  aria-label="Filter History by Area"
-                  className="select-input"
-                  value={historyAreaFilter}
-                  onChange={(e) => {
-                    setHistoryAreaFilter(e.target.value);
-                    setHistoryPage(1);
-                  }}
-                >
-                  <option value="ALL">All Store Areas</option>
-                  {availableStoreAreas.map((a) => (
-                    <option key={a} value={a}>
-                      {a}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  aria-label="Filter History by Time Period"
-                  className="select-input"
-                  value={historyDateFilter}
-                  onChange={(e) => {
-                    setHistoryDateFilter(e.target.value);
-                    setHistoryPage(1);
-                  }}
-                >
-                  <option value="today">Today</option>
-                  <option value="yesterday">Yesterday</option>
-                  <option value="7">Last 7 Days</option>
-                  <option value="30">Last 30 Days</option>
-                  <option value="90">Last 90 Days</option>
-                  <option value="all">All Time</option>
-                  <option value="custom">Custom Date Range</option>
-                </select>
-
-                {historyDateFilter === 'custom' && (
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                    <input
-                      type="date"
-                      aria-label="Custom Start Date"
-                      className="text-input"
-                      style={{ padding: '6px 8px', fontSize: '13px' }}
-                      value={historyCustomRange.start}
-                      onChange={(e) => {
-                        setHistoryCustomRange((prev) => ({ ...prev, start: e.target.value }));
-                        setHistoryPage(1);
-                      }}
-                    />
-                    <span style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>to</span>
-                    <input
-                      type="date"
-                      aria-label="Custom End Date"
-                      className="text-input"
-                      style={{ padding: '6px 8px', fontSize: '13px' }}
-                      value={historyCustomRange.end}
-                      onChange={(e) => {
-                        setHistoryCustomRange((prev) => ({ ...prev, end: e.target.value }));
-                        setHistoryPage(1);
-                      }}
-                    />
-                  </div>
-                )}
-
-                <select
-                  aria-label="Filter History by Inspection Status"
-                  className="select-input"
-                  value={historyStatusFilter}
-                  onChange={(e) => {
-                    setHistoryStatusFilter(e.target.value);
-                    setHistoryPage(1);
-                  }}
-                >
-                  <option value="ALL">All Statuses</option>
-                  <option value="NEEDS_CHECK">Needs Checking (New + To Check)</option>
-                  <option value="New">New</option>
-                  <option value="To Check">To Check</option>
-                  <option value="Checked">Checked</option>
-                  <option value="Incorrect Detection">Incorrect Detection</option>
-                </select>
-              </div>
-
-              {hasActiveHistoryFilters && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={clearHistoryFilters}
-                >
-                  <X size={14} />
-                  Clear Filters
-                </button>
-              )}
-            </div>
-
-            {hasActiveHistoryFilters && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--border-light)' }}>
-                <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)', alignSelf: 'center' }}>
-                  Active filters:
-                </span>
-                {historyPestFilter !== 'ALL' && (
-                  <button
-                    type="button"
-                    className="filter-chip"
-                    onClick={() => {
-                      setHistoryPestFilter('ALL');
-                      setHistoryPage(1);
-                    }}
-                  >
-                    Pest: {PEST_META[historyPestFilter]?.label || historyPestFilter} <X size={12} />
-                  </button>
-                )}
-                {historyAreaFilter !== 'ALL' && (
-                  <button
-                    type="button"
-                    className="filter-chip"
-                    onClick={() => {
-                      setHistoryAreaFilter('ALL');
-                      setHistoryPage(1);
-                    }}
-                  >
-                    Area: {historyAreaFilter} <X size={12} />
-                  </button>
-                )}
-                {historyHourFilter !== null && (
-                  <button
-                    type="button"
-                    className="filter-chip"
-                    onClick={() => {
-                      setHistoryHourFilter(null);
-                      setHistoryPage(1);
-                    }}
-                  >
-                    <Clock size={12} /> Time: {formatHourWindow(historyHourFilter)} <X size={12} />
-                  </button>
-                )}
-                {historyDateFilter !== '7' && (
-                  <button
-                    type="button"
-                    className="filter-chip"
-                    onClick={() => {
-                      setHistoryDateFilter('7');
-                      setHistoryCustomRange({ start: '', end: '' });
-                      setHistoryPage(1);
-                    }}
-                  >
-                    Period:{' '}
-                    {historyDateFilter === 'today'
-                      ? 'Today'
-                      : historyDateFilter === 'yesterday'
-                        ? 'Yesterday'
-                        : historyDateFilter === '30'
-                          ? 'Last 30 Days'
-                          : historyDateFilter === '90'
-                            ? 'Last 90 Days'
-                            : historyDateFilter === 'all'
-                              ? 'All Time'
-                              : 'Custom Range'}{' '}
-                    <X size={12} />
-                  </button>
-                )}
-                {historyStatusFilter !== 'ALL' && (
-                  <button
-                    type="button"
-                    className="filter-chip"
-                    onClick={() => {
-                      setHistoryStatusFilter('ALL');
-                      setHistoryPage(1);
-                    }}
-                  >
-                    Status: {historyStatusFilter === 'NEEDS_CHECK' ? 'Needs Checking' : historyStatusFilter} <X size={12} />
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+          <LatestSighting
+            event={filteredSightingHistory[0]}
+            inspect={() => handleOpenSightingModal(filteredSightingHistory[0], filteredSightingHistory)}
+            review={updateEventReview}
+          />
 
           {/* 3. COLLAPSIBLE GRAPH SECTION (LEFT: PESTS FOUND DOUGHNUT · RIGHT: HOURLY PEST ACTIVITY LINE) */}
           {showHistoryGraphs && (
@@ -1736,7 +1434,7 @@ export default function ShopkeeperPortal() {
             </div>
           )}
 
-          {/* 4. INSPECTION PROGRESS BAR (Below both graphs) */}
+          {showHistoryGraphs && (
           <div className="card" style={{ padding: '16px 20px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
@@ -1825,6 +1523,8 @@ export default function ShopkeeperPortal() {
             </div>
           </div>
 
+          )}
+
           {/* 5. VIEW TOGGLE + FILTERED SIGHTING RECORDS + PAGINATION */}
           <div className="card">
             <div className="card-header" style={{ alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
@@ -1842,6 +1542,186 @@ export default function ShopkeeperPortal() {
                 </div>
               </div>
 
+              <div className="history-actions">
+                <select
+                  aria-label="Filter History by Pest Type"
+                  className="select-input"
+                  value={historyPestFilter}
+                  onChange={(e) => {
+                    setHistoryPestFilter(e.target.value);
+                    setHistoryPage(1);
+                  }}
+                >
+                  <option value="ALL">All pests</option>
+                  {Object.entries(PEST_META).map(([k, m]) => (
+                    <option key={k} value={k}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Filter History by Area"
+                  className="select-input"
+                  value={historyAreaFilter}
+                  onChange={(e) => {
+                    setHistoryAreaFilter(e.target.value);
+                    setHistoryPage(1);
+                  }}
+                >
+                  <option value="ALL">All areas</option>
+                  {availableStoreAreas.map((a) => (
+                    <option key={a} value={a}>
+                      {a}
+                    </option>
+                  ))}
+                </select>
+
+
+
+                {historyDateFilter === 'custom' && (
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <input
+                      type="date"
+                      aria-label="Custom Start Date"
+                      className="text-input"
+                      style={{ padding: '6px 8px', fontSize: '13px' }}
+                      value={historyCustomRange.start}
+                      onChange={(e) => {
+                        setHistoryCustomRange((prev) => ({ ...prev, start: e.target.value }));
+                        setHistoryPage(1);
+                      }}
+                    />
+                    <span style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>to</span>
+                    <input
+                      type="date"
+                      aria-label="Custom End Date"
+                      className="text-input"
+                      style={{ padding: '6px 8px', fontSize: '13px' }}
+                      value={historyCustomRange.end}
+                      onChange={(e) => {
+                        setHistoryCustomRange((prev) => ({ ...prev, end: e.target.value }));
+                        setHistoryPage(1);
+                      }}
+                    />
+                  </div>
+                )}
+
+                <select
+                  aria-label="Filter History by Inspection Status"
+                  className="select-input"
+                  value={historyStatusFilter}
+                  onChange={(e) => {
+                    setHistoryStatusFilter(e.target.value);
+                    setHistoryPage(1);
+                  }}
+                >
+                  <option value="ALL">All statuses</option>
+                  <option value="NEEDS_CHECK">Needs Checking (New + To Check)</option>
+                  <option value="New">New</option>
+                  <option value="To Check">To Check</option>
+                  <option value="Checked">Checked</option>
+                  <option value="Incorrect Detection">Incorrect Detection</option>
+                </select>
+              </div>
+
+              {hasActiveHistoryFilters && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={clearHistoryFilters}
+                >
+                  <X size={14} />
+                  Clear Filters
+                </button>
+              )}
+            </div>
+
+            {hasActiveHistoryFilters && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--border-light)' }}>
+                <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)', alignSelf: 'center' }}>
+                  Active filters:
+                </span>
+                {historyPestFilter !== 'ALL' && (
+                  <button
+                    type="button"
+                    className="filter-chip"
+                    onClick={() => {
+                      setHistoryPestFilter('ALL');
+                      setHistoryPage(1);
+                    }}
+                  >
+                    Pest: {PEST_META[historyPestFilter]?.label || historyPestFilter} <X size={12} />
+                  </button>
+                )}
+                {historyAreaFilter !== 'ALL' && (
+                  <button
+                    type="button"
+                    className="filter-chip"
+                    onClick={() => {
+                      setHistoryAreaFilter('ALL');
+                      setHistoryPage(1);
+                    }}
+                  >
+                    Area: {historyAreaFilter} <X size={12} />
+                  </button>
+                )}
+                {historyHourFilter !== null && (
+                  <button
+                    type="button"
+                    className="filter-chip"
+                    onClick={() => {
+                      setHistoryHourFilter(null);
+                      setHistoryPage(1);
+                    }}
+                  >
+                    <Clock size={12} /> Time: {formatHourWindow(historyHourFilter)} <X size={12} />
+                  </button>
+                )}
+                {historyDateFilter !== '7' && (
+                  <button
+                    type="button"
+                    className="filter-chip"
+                    onClick={() => {
+                      setHistoryDateFilter('7');
+                      setHistoryCustomRange({ start: '', end: '' });
+                      setHistoryPage(1);
+                    }}
+                  >
+                    Period:{' '}
+                    {historyDateFilter === 'today'
+                      ? 'Today'
+                      : historyDateFilter === 'yesterday'
+                        ? 'Yesterday'
+                        : historyDateFilter === '30'
+                          ? 'Last 30 Days'
+                          : historyDateFilter === '90'
+                            ? 'Last 90 Days'
+                            : historyDateFilter === 'all'
+                              ? 'All Time'
+                              : 'Custom Range'}{' '}
+                    <X size={12} />
+                  </button>
+                )}
+                {historyStatusFilter !== 'ALL' && (
+                  <button
+                    type="button"
+                    className="filter-chip"
+                    onClick={() => {
+                      setHistoryStatusFilter('ALL');
+                      setHistoryPage(1);
+                    }}
+                  >
+                    Status: {historyStatusFilter === 'NEEDS_CHECK' ? 'Needs Checking' : historyStatusFilter} <X size={12} />
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="history-actions" style={{ marginBottom: 12 }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowHistoryGraphs(prev => !prev)}>
+                {showHistoryGraphs ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                {showHistoryGraphs ? 'Hide graphs' : 'Show graphs'}
+              </button>
               <div className="view-toggle-group" role="tablist" aria-label="Sighting History View Mode">
                 <button
                   type="button"
@@ -1915,8 +1795,9 @@ export default function ShopkeeperPortal() {
                     <tr>
                       <th>Time (IST)</th>
                       <th>Store Area</th>
-                      <th>Pest Type</th>
                       <th>Photo</th>
+                      <th>Pest</th>
+                      <th>ML confidence</th>
                       <th>Status</th>
                       <th>Action</th>
                     </tr>
@@ -1933,17 +1814,6 @@ export default function ShopkeeperPortal() {
                           <td style={{ whiteSpace: 'nowrap' }}>{formatIstDateTime(ev.observed_at)}</td>
                           <td style={{ fontWeight: 600 }}>{ev.location}</td>
                           <td>
-                            <span style={{ fontWeight: 700 }}>
-                              {sp.emoji} {sp.label}
-                            </span>
-                            {ev.suppressed_by_fault && <div><FaultNotice event={ev} /></div>}
-                            {ev.is_test_record && (
-                              <span className="badge badge-sim" style={{ marginLeft: '6px' }}>
-                                Test
-                              </span>
-                            )}
-                          </td>
-                          <td>
                             <button
                               type="button"
                               onClick={() => handleOpenSightingModal(ev, filteredSightingHistory)}
@@ -1952,6 +1822,18 @@ export default function ShopkeeperPortal() {
                               <NightVisionSnapshot event={ev} thumb />
                             </button>
                           </td>
+                          <td>
+                            <span style={{ fontWeight: 700 }}>
+                              {sp.emoji} {sp.label}
+                            </span>
+                            {ev.suppressed_by_fault && <div><FaultNotice event={ev} /></div>}
+                            {ev.is_test_record && (
+                              <span className="badge badge-sim" style={{ marginLeft: '6px' }}>
+                                Simulated
+                              </span>
+                            )}
+                          </td>
+                          <td><strong>{confidenceText(ev)}</strong></td>
                           <td>
                             <span className={`badge ${getReviewBadgeClass(ev.review_status)}`}>
                               {ev.review_status}
@@ -1967,24 +1849,6 @@ export default function ShopkeeperPortal() {
                                 <Eye size={13} />
                                 Inspect
                               </button>
-                              {ev.review_status === 'New' && (
-                                <button
-                                  type="button"
-                                  className="btn btn-primary btn-sm"
-                                  onClick={() => updateEventReview(ev.event_id, 'To Check')}
-                                >
-                                  To Check
-                                </button>
-                              )}
-                              {ev.review_status !== 'Checked' && (
-                                <button
-                                  type="button"
-                                  className="btn btn-success btn-sm"
-                                  onClick={() => updateEventReview(ev.event_id, 'Checked')}
-                                >
-                                  Checked
-                                </button>
-                              )}
                             </div>
                           </td>
                         </tr>
@@ -2005,6 +1869,7 @@ export default function ShopkeeperPortal() {
                     >
                       <NightVisionSnapshot event={ev} compact showProvenance />
                       <FaultNotice event={ev} />
+                      <div>ML confidence · {confidenceText(ev)}</div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
                         <span style={{ fontSize: '14.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
                           {sp.emoji} {sp.label}
@@ -2199,7 +2064,7 @@ export default function ShopkeeperPortal() {
             </div>
 
             <div className="card-desc" style={{ marginBottom: '8px' }}>
-              {selectedEvent.event_id} · {selectedEvent.detection_mode}
+              ML confidence · {confidenceText(selectedEvent)}
               {selectedEvent.suppressed_by_fault && (
                 <div>
                   <FaultNotice event={selectedEvent} /> An open device fault overlaps this capture.
@@ -2233,18 +2098,20 @@ export default function ShopkeeperPortal() {
               </div>
               <div>
                 <strong>Record Type:</strong>{' '}
-                {selectedEvent.is_test_record ? 'Test Record' : 'Store Observation'}
+                {captureSource(selectedEvent)}
               </div>
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '16px', flexWrap: 'wrap', gap: '10px' }}>
+              {reviewError && <p role="alert">{reviewError}</p>}
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="btn btn-primary"
-                  onClick={() => {
-                    updateEventReview(selectedEvent.event_id, 'To Check');
-                    setSelectedEvent({ ...selectedEvent, review_status: 'To Check' });
+                  onClick={async () => {
+                    const saved = await updateEventReview(selectedEvent.event_id, 'To Check');
+                    if (saved) setSelectedEvent(prev => prev?.event_id === selectedEvent.event_id
+                      ? { ...prev, review_status: 'To Check' } : prev);
                   }}
                 >
                   To Check
@@ -2252,9 +2119,10 @@ export default function ShopkeeperPortal() {
                 <button
                   type="button"
                   className="btn btn-success"
-                  onClick={() => {
-                    updateEventReview(selectedEvent.event_id, 'Checked');
-                    setSelectedEvent({ ...selectedEvent, review_status: 'Checked' });
+                  onClick={async () => {
+                    const saved = await updateEventReview(selectedEvent.event_id, 'Checked');
+                    if (saved) setSelectedEvent(prev => prev?.event_id === selectedEvent.event_id
+                      ? { ...prev, review_status: 'Checked' } : prev);
                   }}
                 >
                   <CheckCircle2 size={15} />
@@ -2263,9 +2131,10 @@ export default function ShopkeeperPortal() {
                 <button
                   type="button"
                   className="btn btn-secondary"
-                  onClick={() => {
-                    updateEventReview(selectedEvent.event_id, 'Incorrect Detection');
-                    setSelectedEvent({ ...selectedEvent, review_status: 'Incorrect Detection' });
+                  onClick={async () => {
+                    const saved = await updateEventReview(selectedEvent.event_id, 'Incorrect Detection');
+                    if (saved) setSelectedEvent(prev => prev?.event_id === selectedEvent.event_id
+                      ? { ...prev, review_status: 'Incorrect Detection' } : prev);
                   }}
                 >
                   Incorrect Detection
