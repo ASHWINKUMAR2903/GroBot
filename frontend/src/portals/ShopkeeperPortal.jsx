@@ -1,4 +1,4 @@
-import { confidenceText, captureSource } from '../utils/sighting';
+import { captureSource } from '../utils/sighting';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard,
@@ -125,9 +125,13 @@ function getEquipmentBadgeStyle(status) {
   }
 }
 
+function reviewLabel(status) {
+  return status === 'New' ? 'Needs review' : status;
+}
+
 function getReviewBadgeClass(status) {
   if (status === 'Checked') return 'badge-success';
-  if (status === 'New') return 'badge-danger';
+  if (status === 'New') return 'badge-warning';
   if (status === 'To Check') return 'badge-warning';
   return 'badge-neutral';
 }
@@ -150,6 +154,15 @@ function LatestSighting({ event, inspect, review }) {
   useEffect(() => setFailed(false), [event?.image_url]);
   if (!event) return null;
   const pest = PEST_META[event.pest_type]?.label || 'Pest';
+  const area = event.location.toLowerCase();
+  const detail = event.location_detail?.toLowerCase();
+  const place = detail ? `the ${detail} of the ${area}` : `the ${area}`;
+  const incorrect = event.review_status === 'Incorrect Detection';
+  const checked = event.review_status === 'Checked';
+  let guidance = `Review the photo, then check ${place}.`;
+  if (event.pest_type === 'SNAKE') guidance = 'Review the photo from a safe distance. Keep people away from this area.';
+  if (incorrect) guidance = 'You marked this sighting as incorrect. It is excluded from the charts.';
+  if (checked) guidance = 'You marked this sighting as checked.';
   return (
     <section className="card latest-sighting">
       <button className="latest-photo" onClick={inspect} aria-label="Inspect latest photo">
@@ -160,19 +173,18 @@ function LatestSighting({ event, inspect, review }) {
       <div className="latest-copy">
         <div className="row-label">
           LATEST SIGHTING
-          <span className={'badge ' + (event.review_status === 'New' ? 'badge-warning' : getReviewBadgeClass(event.review_status))}>
-            {event.review_status === 'New' ? 'New sighting' : event.review_status}
+          <span className={`badge ${getReviewBadgeClass(event.review_status)}`}>
+            {reviewLabel(event.review_status)}
           </span>
         </div>
-        <h2>{pest} in the {event.location.toLowerCase()}</h2>
+        <h2>{incorrect ? 'Dismissed sighting' : 'Possible ' + pest.toLowerCase()} in the {area}</h2>
         <p>{event.location_detail && event.location_detail + ' · '}{formatIstDateTime(event.observed_at)} IST</p>
         <FaultNotice event={event} />
-        <div className="score"><strong>{confidenceText(event)}</strong> ML confidence</div>
-        <p>Check the photo to confirm what the model detected.</p>
+        <p className="review-guidance">{guidance}</p>
         <div className="review-actions">
           <button className="btn btn-primary" onClick={inspect}>Inspect photo</button>
-          <button className="btn btn-secondary" disabled={event.review_status === 'Checked'} onClick={() => review(event.event_id, 'Checked')}>Mark checked</button>
-          <button className="btn btn-secondary" disabled={event.review_status === 'Incorrect Detection'} onClick={() => review(event.event_id, 'Incorrect Detection')}>Incorrect detection</button>
+          <button className="btn btn-secondary" disabled={checked} onClick={() => review(event.event_id, 'Checked')}>Mark checked</button>
+          <button className="btn btn-secondary" disabled={incorrect} onClick={() => review(event.event_id, 'Incorrect Detection')}>Incorrect detection</button>
         </div>
       </div>
     </section>
@@ -270,14 +282,6 @@ export default function ShopkeeperPortal() {
   const headerFilteredPestSightings = useMemo(
     () => filterByPeriod(verifiedPestSightings, headerRange, anchorMs),
     [verifiedPestSightings, headerRange, anchorMs]
-  );
-
-  const needsCheckingCount = useMemo(
-    () =>
-      historySightings.filter(
-        (e) => e.review_status === 'New' || e.review_status === 'To Check'
-      ).length,
-    [historySightings]
   );
 
   const activeShopFaults = useMemo(
@@ -535,7 +539,7 @@ export default function ShopkeeperPortal() {
 
   const navItems = [
     { id: 'overview', label: 'My Shop', icon: LayoutDashboard },
-    { id: 'sightings', label: 'Sighting History', icon: History, badge: needsCheckingCount },
+    { id: 'sightings', label: 'Sighting History', icon: History },
     { id: 'equipment', label: 'Equipment Status', icon: Cpu, badge: activeShopFaults.length },
   ];
 
@@ -549,14 +553,17 @@ export default function ShopkeeperPortal() {
         onChange={(e) => handleHeaderRangeChange(e.target.value)}
       >
         <option value="today">Today</option>
-        <option value="7">Last 7 Days</option>
+        <option value="7">Last 7 days</option>
         <option value="30">Last 30 Days</option>
         <option value="90">Last 90 Days</option>
         <option value="all">All Time</option>
       </select>
     ) : activeTab === 'sightings' ? (
       <div className="history-actions">
-        <span className="badge badge-sim">{user.shopId === 'SHOP-001' ? (filteredSightingHistory[0] ? captureSource(filteredSightingHistory[0]) : 'ESP32 camera') : 'Simulated captures'}</span>
+        <span className="badge badge-sim">
+          {user.shopId !== 'SHOP-001' ? 'Simulated captures' :
+            filteredSightingHistory.length ? captureSource(filteredSightingHistory[0]) : 'ESP32 camera'}
+        </span>
                 <select
                   aria-label="Filter History by Time Period"
                   className="select-input"
@@ -568,7 +575,7 @@ export default function ShopkeeperPortal() {
                 >
                   <option value="today">Today</option>
                   <option value="yesterday">Yesterday</option>
-                  <option value="7">Last 7 Days</option>
+                  <option value="7">Last 7 days</option>
                   <option value="30">Last 30 Days</option>
                   <option value="90">Last 90 Days</option>
                   <option value="all">All Time</option>
@@ -824,7 +831,7 @@ export default function ShopkeeperPortal() {
                 onChange={(e) => setAreaPeriod(e.target.value)}
               >
                 <option value="today">Today</option>
-                <option value="7">Last 7 Days</option>
+                <option value="7">Last 7 days</option>
                 <option value="30">Last 30 Days</option>
                 <option value="90">Last 90 Days</option>
                 <option value="all">All Time</option>
@@ -937,17 +944,17 @@ export default function ShopkeeperPortal() {
                             <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>·</span>
                             <span>{ev.location}</span>
                             {ev.is_test_record && (
-                              <span className="badge badge-sim">Test Record</span>
+                              <span className="badge badge-sim">Simulated capture</span>
                             )}
                           </div>
                           <div style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '3px' }}>
-                            {formatIstDateTime(ev.observed_at)} IST · ML confidence {confidenceText(ev)}
+                            {formatIstDateTime(ev.observed_at)} IST
                             {ev.verified_product_damage ? ` · Possible affected product: ${ev.verified_product_damage}` : ''}
                           </div>
                         </div>
                       </div>
                       <span className={`badge ${getReviewBadgeClass(ev.review_status)}`}>
-                        {ev.review_status}
+                        {reviewLabel(ev.review_status)}
                       </span>
                     </button>
                   );
@@ -970,7 +977,7 @@ export default function ShopkeeperPortal() {
               >
                 <option value="today">Today</option>
                 <option value="yesterday">Yesterday</option>
-                <option value="7d">Last 7 Days</option>
+                <option value="7d">Last 7 days</option>
                 <option value="30d">Last 30 Days</option>
                 <option value="12m">Last 12 Months</option>
                 <option value="all">All Time</option>
@@ -1085,7 +1092,7 @@ export default function ShopkeeperPortal() {
                 onChange={(e) => setBreakdownPeriod(e.target.value)}
               >
                 <option value="today">Today</option>
-                <option value="7">Last 7 Days</option>
+                <option value="7">Last 7 days</option>
                 <option value="30">Last 30 Days</option>
                 <option value="90">Last 90 Days</option>
                 <option value="all">All Time</option>
@@ -1530,36 +1537,11 @@ export default function ShopkeeperPortal() {
             <div className="card-header" style={{ alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
               <div>
                 <div className="card-title">
-                  Sighting Records ({filteredSightingHistory.length})
-                </div>
-                <div className="card-desc">
-                  {filteredSightingHistory.length > 0
-                    ? `Showing ${(currentHistoryPage - 1) * HISTORY_PAGE_SIZE + 1}–${Math.min(
-                        currentHistoryPage * HISTORY_PAGE_SIZE,
-                        filteredSightingHistory.length
-                      )} of ${filteredSightingHistory.length} records`
-                    : 'No sightings match the selected filters'}
+                  Sighting records ({filteredSightingHistory.length})
                 </div>
               </div>
 
               <div className="history-actions">
-                <select
-                  aria-label="Filter History by Pest Type"
-                  className="select-input"
-                  value={historyPestFilter}
-                  onChange={(e) => {
-                    setHistoryPestFilter(e.target.value);
-                    setHistoryPage(1);
-                  }}
-                >
-                  <option value="ALL">All pests</option>
-                  {Object.entries(PEST_META).map(([k, m]) => (
-                    <option key={k} value={k}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-
                 <select
                   aria-label="Filter History by Area"
                   className="select-input"
@@ -1577,7 +1559,22 @@ export default function ShopkeeperPortal() {
                   ))}
                 </select>
 
-
+                <select
+                  aria-label="Filter History by Pest Type"
+                  className="select-input"
+                  value={historyPestFilter}
+                  onChange={(e) => {
+                    setHistoryPestFilter(e.target.value);
+                    setHistoryPage(1);
+                  }}
+                >
+                  <option value="ALL">All pests</option>
+                  {Object.entries(PEST_META).map(([k, m]) => (
+                    <option key={k} value={k}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
 
                 {historyDateFilter === 'custom' && (
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
@@ -1617,8 +1614,8 @@ export default function ShopkeeperPortal() {
                   }}
                 >
                   <option value="ALL">All statuses</option>
-                  <option value="NEEDS_CHECK">Needs Checking (New + To Check)</option>
-                  <option value="New">New</option>
+                  <option value="NEEDS_CHECK">All pending reviews</option>
+                  <option value="New">Needs review</option>
                   <option value="To Check">To Check</option>
                   <option value="Checked">Checked</option>
                   <option value="Incorrect Detection">Incorrect Detection</option>
@@ -1712,40 +1709,11 @@ export default function ShopkeeperPortal() {
                       setHistoryPage(1);
                     }}
                   >
-                    Status: {historyStatusFilter === 'NEEDS_CHECK' ? 'Needs Checking' : historyStatusFilter} <X size={12} />
+                    Status: {historyStatusFilter === 'NEEDS_CHECK' ? 'All pending reviews' : reviewLabel(historyStatusFilter)} <X size={12} />
                   </button>
                 )}
               </div>
             )}
-            <div className="history-actions" style={{ marginBottom: 12 }}>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowHistoryGraphs(prev => !prev)}>
-                {showHistoryGraphs ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                {showHistoryGraphs ? 'Hide graphs' : 'Show graphs'}
-              </button>
-              <div className="view-toggle-group" role="tablist" aria-label="Sighting History View Mode">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={historyViewMode === 'list'}
-                  className={`view-toggle-btn ${historyViewMode === 'list' ? 'active' : ''}`}
-                  onClick={() => setHistoryViewMode('list')}
-                >
-                  <List size={15} />
-                  List View
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={historyViewMode === 'photo'}
-                  className={`view-toggle-btn ${historyViewMode === 'photo' ? 'active' : ''}`}
-                  onClick={() => setHistoryViewMode('photo')}
-                >
-                  <LayoutGrid size={15} />
-                  Photo View
-                </button>
-              </div>
-            </div>
-
             {filteredSightingHistory.length === 0 ? (
               <div
                 style={{
@@ -1761,7 +1729,7 @@ export default function ShopkeeperPortal() {
                 </div>
                 <p style={{ fontSize: '13.5px', color: 'var(--text-secondary)', margin: '6px 0 14px' }}>
                   {historyDateFilter === '7' && historySightings.length > 0
-                    ? 'There are no records in the Last 7 Days for this selection. You can switch to All Time or clear filters.'
+                    ? 'There are no records in the Last 7 days for this selection. You can switch to All Time or clear filters.'
                     : 'Try expanding the Time Period or clearing active filters.'}
                 </p>
                 <div style={{ display: 'inline-flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -1797,7 +1765,6 @@ export default function ShopkeeperPortal() {
                       <th>Store Area</th>
                       <th>Photo</th>
                       <th>Pest</th>
-                      <th>ML confidence</th>
                       <th>Status</th>
                       <th>Action</th>
                     </tr>
@@ -1812,7 +1779,10 @@ export default function ShopkeeperPortal() {
                           style={{ background: isChecked ? '#f0fdf4' : undefined }}
                         >
                           <td style={{ whiteSpace: 'nowrap' }}>{formatIstDateTime(ev.observed_at)}</td>
-                          <td style={{ fontWeight: 600 }}>{ev.location}</td>
+                          <td>
+                            <strong>{ev.location}</strong>
+                            {ev.location_detail && <div className="location-detail">{ev.location_detail}</div>}
+                          </td>
                           <td>
                             <button
                               type="button"
@@ -1823,20 +1793,17 @@ export default function ShopkeeperPortal() {
                             </button>
                           </td>
                           <td>
-                            <span style={{ fontWeight: 700 }}>
-                              {sp.emoji} {sp.label}
-                            </span>
+                            {sp.label}
                             {ev.suppressed_by_fault && <div><FaultNotice event={ev} /></div>}
-                            {ev.is_test_record && (
+                            {ev.is_test_record && user.shopId === 'SHOP-001' && (
                               <span className="badge badge-sim" style={{ marginLeft: '6px' }}>
                                 Simulated
                               </span>
                             )}
                           </td>
-                          <td><strong>{confidenceText(ev)}</strong></td>
                           <td>
                             <span className={`badge ${getReviewBadgeClass(ev.review_status)}`}>
-                              {ev.review_status}
+                              {reviewLabel(ev.review_status)}
                             </span>
                           </td>
                           <td>
@@ -1869,13 +1836,12 @@ export default function ShopkeeperPortal() {
                     >
                       <NightVisionSnapshot event={ev} compact showProvenance />
                       <FaultNotice event={ev} />
-                      <div>ML confidence · {confidenceText(ev)}</div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
                         <span style={{ fontSize: '14.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
                           {sp.emoji} {sp.label}
                         </span>
                         <span className={`badge ${getReviewBadgeClass(ev.review_status)}`}>
-                          {ev.review_status}
+                          {reviewLabel(ev.review_status)}
                         </span>
                       </div>
                       <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
@@ -1889,6 +1855,35 @@ export default function ShopkeeperPortal() {
                 })}
               </div>
             )}
+
+            <div className="history-actions" style={{ marginTop: 16 }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowHistoryGraphs(prev => !prev)}>
+                {showHistoryGraphs ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                {showHistoryGraphs ? 'Hide graphs' : 'Show graphs'}
+              </button>
+              <div className="view-toggle-group" role="tablist" aria-label="Sighting History View Mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={historyViewMode === 'list'}
+                  className={`view-toggle-btn ${historyViewMode === 'list' ? 'active' : ''}`}
+                  onClick={() => setHistoryViewMode('list')}
+                >
+                  <List size={15} />
+                  List View
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={historyViewMode === 'photo'}
+                  className={`view-toggle-btn ${historyViewMode === 'photo' ? 'active' : ''}`}
+                  onClick={() => setHistoryViewMode('photo')}
+                >
+                  <LayoutGrid size={15} />
+                  Photo View
+                </button>
+              </div>
+            </div>
 
             {/* PAGINATION (10 RECORDS PER PAGE) */}
             {filteredSightingHistory.length > HISTORY_PAGE_SIZE && (
@@ -2064,7 +2059,7 @@ export default function ShopkeeperPortal() {
             </div>
 
             <div className="card-desc" style={{ marginBottom: '8px' }}>
-              ML confidence · {confidenceText(selectedEvent)}
+              {selectedEvent.location_detail}
               {selectedEvent.suppressed_by_fault && (
                 <div>
                   <FaultNotice event={selectedEvent} /> An open device fault overlaps this capture.
@@ -2090,7 +2085,7 @@ export default function ShopkeeperPortal() {
               <div>
                 <strong>Status:</strong>{' '}
                 <span className={`badge ${getReviewBadgeClass(selectedEvent.review_status)}`}>
-                  {selectedEvent.review_status}
+                  {reviewLabel(selectedEvent.review_status)}
                 </span>
               </div>
               <div>

@@ -106,7 +106,7 @@ export default function AppShell({
               <small>{user.shopId === 'SHOP-001' ? 'ESP32 camera' : 'Simulated store data'}</small>
             </div>
           )}
-          {!desktopCollapsed && (
+          {!desktopCollapsed && (user.role !== 'shopkeeper' || cloudState.loading || cloudState.archived || cloudState.error) && (
             <>
               <div
                 style={{
@@ -168,7 +168,7 @@ export default function AppShell({
             </button>
             <button type="button" className="sidebar-footer-btn" onClick={logout} title="Sign Out">
               <LogOut size={13} />
-              {!desktopCollapsed && <span>Sign Out</span>}
+              {!desktopCollapsed && <span>Sign out</span>}
             </button>
           </div>
         </div>

@@ -666,7 +666,7 @@ export default function AdminPortal() {
                 <div className="card-title">
                   {selectedEvent.shop_id} · {selectedEvent.event_id}
                 </div>
-                <div className="card-desc mono">{selectedEvent.event_key}</div>
+                <div className="card-desc">ML confidence · {confidenceText(selectedEvent)}</div>
               </div>
               <button
                 type="button"

@@ -36,3 +36,34 @@ assert.equal(score(0), '0.00%');
 for (const input of ['', null, -1, 1.1, 'invalid']) assert.equal(score(input), 'Unavailable');
 assert.equal(confidenceText({ confidence: 1, detection_mode: 'SIMULATED' }), 'Unavailable');
 console.log('PASS shop pagination, scoped requests, older image lookup and ML scores');
+
+// The selected shop and role must reach the backend. Never accept a response
+// belonging to another shop, even if an older API returns HTTP 200.
+const { mongoSignIn } = await fixture('services/grobotApi.js');
+let reply;
+globalThis.fetch = async (url, request) => {
+  assert.equal(url, '/db-api/auth/signin');
+  assert.equal(request.method, 'POST');
+  const login = JSON.parse(request.body);
+  assert.equal(login.role, reply.role);
+  assert.equal(login.shop_id, reply.requestedShop);
+  return { ok: true, json: async () => ({
+    ok: true, token: 'fixture', user: { role: reply.returnedRole, shop_id: reply.returnedShop },
+  }) };
+};
+for (let i = 1; i <= 8; i++) {
+  const id = 'SHOP-00' + i;
+  const credentials = { role: 'shopkeeper', shop_id: id, identifier: 'shop' + i, password: 'fixture' };
+  reply = { role: 'shopkeeper', requestedShop: id, returnedRole: 'shopkeeper', returnedShop: id };
+  assert.equal((await mongoSignIn(credentials)).user.shop_id, id);
+  reply.returnedShop = i === 1 ? 'SHOP-002' : 'SHOP-001';
+  await assert.rejects(mongoSignIn(credentials), { status: 401 });
+}
+for (const role of ['admin', 'technician']) {
+  reply = { role, returnedRole: role };
+  const credentials = { role, identifier: 'fixture', password: 'fixture' };
+  assert.equal((await mongoSignIn(credentials)).user.role, role);
+  reply.returnedRole = 'shopkeeper';
+  await assert.rejects(mongoSignIn(credentials), { status: 401 });
+}
+console.log('PASS role selection, eight store IDs, mismatched shop and role responses');

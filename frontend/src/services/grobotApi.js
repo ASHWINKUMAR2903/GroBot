@@ -189,12 +189,12 @@ export function getAuthHeaders() {
   return headers;
 }
 
-export async function mongoSignIn({ identifier, password }) {
+export async function mongoSignIn({ identifier, password, role, shop_id }) {
   const res = await fetch(`${DB_PROXY}/auth/signin`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal: AbortSignal.timeout(15000),
-    body: JSON.stringify({ identifier, password }),
+    body: JSON.stringify({ identifier, password, role, shop_id }),
   });
   const data = await res.json();
   if (!res.ok || !data.ok) {
@@ -202,6 +202,10 @@ export async function mongoSignIn({ identifier, password }) {
     err.mongoUnavailable = Boolean(data.mongoUnavailable || res.status === 503);
     err.status = res.status;
     throw err;
+  }
+  if (!data.token || data.user?.role !== role ||
+      (role === 'shopkeeper' && (!shop_id || data.user.shop_id !== shop_id))) {
+    throw Object.assign(new Error('Unexpected account or store.'), { status: 401 });
   }
   return data;
 }

@@ -1,4 +1,3 @@
-import { confidenceText } from '../utils/sighting';
 import React, { useState, useEffect } from 'react';
 import { PEST_META } from '../data/mockGrobotData';
 
@@ -17,9 +16,7 @@ export default function NightVisionSnapshot({
   const isPestDetected = event?.status === 'PEST_DETECTED';
   const liveUrl = isPestDetected && event?.image_url && !imgError ? event.image_url : null;
   const pestMeta = event?.pest_type ? PEST_META[event.pest_type] : null;
-  const label = pestMeta
-    ? `${pestMeta.label} (${confidenceText(event)})`
-    : 'No Pest Detected';
+  const label = isPestDetected ? (pestMeta?.label || 'Possible pest') : 'No pest detected';
   const pestEmoji = pestMeta ? pestMeta.emoji : '📷';
 
   const timestampLabel = event?.observed_at
@@ -104,7 +101,7 @@ export default function NightVisionSnapshot({
                 borderRadius: '999px',
               }}
             >
-              Test Record
+              Simulated capture
             </div>
           )}
         </div>
